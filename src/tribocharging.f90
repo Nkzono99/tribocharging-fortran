@@ -217,7 +217,7 @@ contains
   ! ---------------------------------------------------------------------------
   ! Macroscopic donor-acceptor model of Zhang, Ozel & Hartzell (2024, Powder
   ! Technol. 431, 119029), with an optional patch-level stochastic transfer.
-  ! See docs/models.md section 5. Every surface site of length l0 is a donor
+  ! See docs/models/donor_acceptor.md. Every surface site of length l0 is a donor
   ! (holds one transferable carrier), an acceptor (can receive one) or inert.
   ! da_expected is the paper's macroscopic transfer (Eqs. 5 and 11) and
   ! da_apply its density update (Eqs. 6 and 13). da_sample replaces the mean

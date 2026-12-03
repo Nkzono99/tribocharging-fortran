@@ -2,23 +2,22 @@
 
 DEM・BEM・粒子追跡コードから独立して利用できる接触帯電（triboelectric/contact charging）の Fortran 2008 ライブラリ。レゴリスなどの絶縁性粒子群で、材料・粒径・接触履歴に依存する電荷移動を調べるための初期実装です。外部依存なし、SI 単位、倍精度、グローバルな乱数状態なし。
 
-**Status:** v0.1.0 / research prototype. 文献に着想を得たモデルの比較用カーネルであり、月面レゴリスについて定量的な検証を完了した予測モデルではありません。
+**Status:** v0.1.0 / research prototype. 月面レゴリスについて定量的な検証を完了した予測モデルではありません。
 
-## 実装済み
+## モデル
 
-| API | 内容 | 状態 |
+| モデル | 内容 | 状態 |
 |---|---|---|
-| `condenser_transfer` | 有効接触電位差と静電的な逆向きフィードバックによる電荷移動 | 線形応答の現象論モデル |
-| `reservoir_transfer` | 有限の高エネルギー電子リザーバー・接触面積による双極性帯電 | 平均場・表面準位モデルの簡略版 |
-| `mosaic_statistics`, `mosaic_exact`, `sample_mosaic` | 独立 donor/acceptor サイト対の平均・分散、離散サンプリング、O(1) 正規近似 | 簡略版、表面履歴は呼び出し側 |
-| `init_da_surface`, `da_patch_count`, `da_moments`, `da_sample`, `da_expected`, `da_apply` | 巨視的 donor–acceptor モデル: 粒子ごとの donor/acceptor 残数、接触面積の増分、パッチ単位の確率的移動 | Zhang et al. (2024) の式 11・13。確率的な移動は追加 |
-| `pair_contact_field`, `repelled_probabilities`, `breakdown_adjustment` | 接点の電場、電場による移動確率の増減、絶縁破壊による放電 | Zhang et al. (2024) の式 12、14–16。電場は 2 粒子の電荷のみ |
-| `binomial_draw`, `inverse_normal_cdf` | 一様乱数 1 個からの二項乱数、正規分位点 | 補助 |
-| `ssm_particle_moments`, `ssm_wall_transfer` | Grosshans et al. (2026) の SSM における参照衝突統計のスケーリング | **部分実装**。分布サンプラー、サイト更新、電場依存は未実装 |
-| `hertz_area`, `hertz_area_force` | Hertz 接触面積（重なり量/物理的な法線力） | 非付着・球接触用 |
-| `apply_pair` | 粒子対への等量反符号の電荷増分 | ホストが1イベントにつき1回呼ぶ |
+| [巨視的 donor–acceptor](docs/models/donor_acceptor.md) | 粒子ごとの donor・acceptor の残数と、新しく触れた面積に応じた電荷移動。接点の電場による移動確率の増減と絶縁破壊による放電を含む（Zhang, Ozel & Hartzell 2024） | 実装済み |
+| [condenser](docs/models/condenser.md) | 有効接触電位差と静電的な逆向きフィードバックによる電荷移動 | 開発中 |
+| [donor リザーバー](docs/models/reservoir.md) | 有限の高エネルギー電子リザーバーと接触面積による双極性帯電 | 開発中 |
+| [mosaic](docs/models/mosaic.md) | 独立した donor/acceptor サイト対の平均・分散と抽選（1 回の接触のみ） | 開発中 |
+| [SSM](docs/models/ssm.md) | Grosshans et al. (2026) の参照衝突統計のスケーリング | 開発中 |
+| [接触面積と電荷の加算](docs/models/contact_geometry.md) | Hertz 接触面積、粒子対への等量反符号の電荷増分 | 実装済み（補助） |
 
-モデルの式・仮定・出典は [docs/models.md](docs/models.md)、GRAIN / BEACH への導入案は [docs/integration.md](docs/integration.md)。
+「開発中」は簡略版または部分実装で、仮説を比べるための核です。定量的な予測には使えません。各ページに API、式、仮定があります。
+
+記法と出典は [docs/models.md](docs/models.md)、GRAIN / BEACH への導入案は [docs/integration.md](docs/integration.md)。
 
 ## Build & test
 
