@@ -3,3 +3,11 @@ Commands: make clean; make test; make example
  PASS: charge conservation, saturation, Hertz geometry, reservoir depletion, size trend, mosaic statistics, SSM moments
 Synthetic repeated-contact example, final row:
 2000, -4.579957775164609E-14,  4.579957775164609E-14,  5.669444692731878E+05,  1.913064191066865E+07
+
+2026-12-03, donor-acceptor kernels added. GNU Fortran (GCC) 11.5.0, make test in a PBS job:
+ PASS: charge conservation, saturation, Hertz geometry, reservoir depletion, size trend, mosaic statistics, SSM moments, donor-acceptor
+example/donor_acceptor.f90 (10 um and 40 um grains, donor 0.2, acceptor 0.6), final row:
+200000, -7.292077037304127E-12,  7.292077037304127E-12, -7.287549914036034E-12,  7.919391370351921E-02,  4.429753698048058E-01
+
+Same day, repelling field and breakdown (Zhang et al. 2024, Eqs. 12, 14-16) added; the test now also runs
+the two-particle case of their Fig. 3. Same compiler, PBS job: PASS (same line as above).

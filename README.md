@@ -11,6 +11,9 @@ DEM・BEM・粒子追跡コードから独立して利用できる接触帯電�
 | `condenser_transfer` | 有効接触電位差と静電的な逆向きフィードバックによる電荷移動 | 線形応答の現象論モデル |
 | `reservoir_transfer` | 有限の高エネルギー電子リザーバー・接触面積による双極性帯電 | 平均場・表面準位モデルの簡略版 |
 | `mosaic_statistics`, `mosaic_exact`, `sample_mosaic` | 独立 donor/acceptor サイト対の平均・分散、離散サンプリング、O(1) 正規近似 | 簡略版、表面履歴は呼び出し側 |
+| `init_da_surface`, `da_patch_count`, `da_moments`, `da_sample`, `da_expected`, `da_apply` | 巨視的 donor–acceptor モデル: 粒子ごとの donor/acceptor 残数、接触面積の増分、パッチ単位の確率的移動 | Zhang et al. (2024) の式 11・13。確率的な移動は追加 |
+| `pair_contact_field`, `repelled_probabilities`, `breakdown_adjustment` | 接点の電場、電場による移動確率の増減、絶縁破壊による放電 | Zhang et al. (2024) の式 12、14–16。電場は 2 粒子の電荷のみ |
+| `binomial_draw`, `inverse_normal_cdf` | 一様乱数 1 個からの二項乱数、正規分位点 | 補助 |
 | `ssm_particle_moments`, `ssm_wall_transfer` | Grosshans et al. (2026) の SSM における参照衝突統計のスケーリング | **部分実装**。分布サンプラー、サイト更新、電場依存は未実装 |
 | `hertz_area`, `hertz_area_force` | Hertz 接触面積（重なり量/物理的な法線力） | 非付着・球接触用 |
 | `apply_pair` | 粒子対への等量反符号の電荷増分 | ホストが1イベントにつき1回呼ぶ |
@@ -21,7 +24,7 @@ DEM・BEM・粒子追跡コードから独立して利用できる接触帯電�
 
 ```sh
 make test       # gfortran + bounds/FP checks
-make example    # 同種・異粒径の反復衝突の CSV を出力
+make example    # 同種・異粒径の反復衝突の CSV を出力（reservoir と donor–acceptor）
 make            # build/libtribocharging.a と .mod
 ```
 
@@ -30,6 +33,7 @@ Fortran Package Manager を使う場合（manifest を同梱、今回の環境�
 ```sh
 fpm test
 fpm run --example bipolar
+fpm run --example donor_acceptor
 ```
 
 ## Usage
@@ -57,11 +61,11 @@ call apply_pair(qi, qj, dq)
 - 電荷は符号付き C。`dq > 0` は i の正電荷増加。必ず j から同量を引く。床との電荷交換は床の勘定をホストに持たせる。
 - 入力パラメータの検証をホットループで重複実行しない。正の半径・物理弾性率・表面積、非負の面積・サイト数・係数・静電応答、[0,1] の割合/確率は事前検証する。無効入力の挙動は未定義。
 - 粒子対の接触帯電は異なる仮説を比較するための代替モデル。無根拠に足し合わせない。
-- ライセンスは公開前に決定する（現時点では未選択）。
+- ライセンスは MPL-2.0（[LICENSE](LICENSE)）。
 
 ## Next steps
 
-1. GRAIN の接触イベントに接続し、帯電量を付与した粒子配置を BEACH に渡す。
-2. Zhang et al. (2024) の巨視的 donor–acceptor モデルと実験条件を再現する。
+1. GRAIN には `[tribocharging] model = "donor_acceptor"` として接続済み（電荷輸送のみ）。BEACH 側の初期電荷の読み込みは未実装。
+2. Zhang et al. (2024) の振動実験の条件（約 1 万粒子、3 分）を DEM で再現し、粒径による極性と電荷分布を比較する。近傍粒子を含めた電場とクーロン力は未実装。
 3. PRX 2026 SSM の切断歪正規分布サンプリング、局所電場・サイト密度の更新を実装・検証する。
 4. 月面鉱物ペア・真空条件の校正データを整理し、プラズマ帯電と接触帯電を結合する。

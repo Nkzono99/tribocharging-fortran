@@ -8,6 +8,8 @@ program test_tribocharging
   type(ssm_reference) :: ref
   type(transfer_moments) :: moments
   integer :: k
+  call test_donor_acceptor()
+  call zhang_two_particles()
   r1=10e-6_dp; r2=40e-6_dp; a=1e-12_dp
   response=sphere_inverse_capacitance(r1)+sphere_inverse_capacitance(r2)
   q1=0.0_dp; q2=0.0_dp
@@ -87,8 +89,215 @@ program test_tribocharging
   call near(moments%skewness,0.1_dp,1e-12_dp,'SSM scaled skew')
   moments=ssm_particle_moments(ref,0.0_dp)
   call near(moments%mean+moments%sigma,0.0_dp,1e-30_dp,'SSM zero sites')
-  print *, 'PASS: charge conservation, saturation, Hertz geometry, reservoir depletion, size trend, mosaic statistics, SSM moments'
+  print *, 'PASS: charge conservation, saturation, Hertz geometry, reservoir depletion, size trend, ', &
+    'mosaic statistics, SSM moments, donor-acceptor'
 contains
+  ! Park-Miller generator with 64-bit products (no signed overflow).
+  function uniform(state) result(x)
+    integer(8), intent(inout) :: state
+    real(dp) :: x
+    state = modulo(16807_8*state, 2147483647_8)
+    x = real(state,dp)/2147483647.0_dp
+  end function
+
+  subroutine binomial_moments(trials, p, tolerance, label)
+    real(dp), intent(in) :: trials, p, tolerance
+    character(*), intent(in) :: label
+    integer, parameter :: m = 200000
+    real(dp) :: x, total, square
+    integer :: n
+    total = 0.0_dp; square = 0.0_dp
+    do n = 1, m
+      x = binomial_draw(trials, p, (real(n,dp)-0.5_dp)/m)
+      call require(x >= 0.0_dp .and. x <= trials .and. abs(x-anint(x)) <= 0.0_dp, label//' support')
+      total = total+x; square = square+x*x
+    end do
+    total = total/m
+    call near(total, trials*p, tolerance*trials*p, label//' mean')
+    call near(square/m-total**2, trials*p*(1-p), tolerance*trials*p*(1-p)+1e-3_dp, label//' variance')
+  end subroutine
+
+  subroutine field_and_breakdown()
+    real(dp), parameter :: ri = 75e-6_dp, rj = 125e-6_dp, k = 4*acos(-1.0_dp)*eps0
+    real(dp) :: aij, aji, field, dq, limit, upper, lower
+
+    ! Field along j -> i: the charge on j pushes a positive test charge toward i.
+    call near(pair_contact_field(0.0_dp, ri, 1e-14_dp, rj), 1e-14_dp/(k*rj**2), 1e-6_dp, 'field of j')
+    call near(pair_contact_field(1e-14_dp, ri, 0.0_dp, rj), -1e-14_dp/(k*ri**2), 1e-6_dp, 'field of i')
+    call near(pair_contact_field(1e-14_dp, ri, 5e-14_dp, 0.0_dp), -1e-14_dp/(k*ri**2), 1e-6_dp, 'plane partner')
+    ! Eq. 12 for positive and negative carriers, and the clamp.
+    call repelled_probabilities(0.2_dp, elementary_charge, 2.5e6_dp, 1e7_dp, aij, aji)
+    call near(aij, 0.15_dp, 1e-15_dp, 'positive carrier against the field')
+    call near(aji, 0.25_dp, 1e-15_dp, 'positive carrier along the field')
+    call repelled_probabilities(0.2_dp, -elementary_charge, 2.5e6_dp, 1e7_dp, aij, aji)
+    call near(aij, 0.25_dp, 1e-15_dp, 'negative carrier reverses the effect')
+    call near(aji, 0.15_dp, 1e-15_dp, 'negative carrier reverses the effect')
+    call repelled_probabilities(0.2_dp, elementary_charge, 5e7_dp, 1e7_dp, aij, aji)
+    call near(aij, 0.0_dp, 0.0_dp, 'blocked direction')
+    call near(aji, 1.0_dp, 0.0_dp, 'probability capped at one')
+    call repelled_probabilities(0.2_dp, elementary_charge, 5e7_dp, 0.0_dp, aij, aji)
+    call near(aij+aji, 0.4_dp, 0.0_dp, 'repelling effect disabled')
+
+    ! Saturation charge of Section 2.1: 4 pi eps0 E_bd Ri^2 Rj^2/(Ri^2+Rj^2).
+    limit = k*1e6_dp*ri**2*rj**2/(ri**2+rj**2)
+    call near(breakdown_adjustment(0.5_dp*limit, ri, -0.5_dp*limit, rj, 1e6_dp, breakdown_upper, 0.3_dp), &
+      0.0_dp, 0.0_dp, 'no discharge below the breakdown strength')
+    upper = breakdown_adjustment(3*limit, ri, -3*limit, rj, 1e6_dp, breakdown_upper, 0.3_dp)
+    call near(upper, -2*limit, 1e-9_dp*limit, 'upper limit returns to the saturation charge')
+    field = pair_contact_field(3*limit+upper, ri, -3*limit-upper, rj)
+    call near(field, -1e6_dp, 1e-3_dp, 'field equals the breakdown strength afterwards')
+    upper = breakdown_adjustment(-3*limit, ri, 3*limit, rj, 1e6_dp, breakdown_upper, 0.3_dp)
+    call near(upper, 2*limit, 1e-9_dp*limit, 'upper limit for the other polarity')
+    lower = breakdown_adjustment(3*limit, ri, -limit, rj, 1e6_dp, breakdown_lower, 0.3_dp)
+    call near(lower, -2*limit, 1e-12_dp*limit, 'lower limit shares the charge equally')
+    upper = breakdown_adjustment(3*limit, ri, -limit, rj, 1e6_dp, breakdown_upper, 0.3_dp)
+    dq = breakdown_adjustment(3*limit, ri, -limit, rj, 1e6_dp, breakdown_stochastic, 0.25_dp)
+    call near(dq, upper+0.25_dp*(lower-upper), 1e-12_dp*limit, 'stochastic treatment interpolates')
+    call near(breakdown_adjustment(3*limit, ri, -limit, rj, 0.0_dp, breakdown_upper, 0.3_dp), 0.0_dp, 0.0_dp, &
+      'breakdown disabled')
+    ! Plane partner: only the sphere's own field counts; the lower limit grounds it.
+    limit = k*1e6_dp*ri**2
+    call near(breakdown_adjustment(2*limit, ri, 0.0_dp, 0.0_dp, 1e6_dp, breakdown_upper, 0.3_dp), -limit, &
+      1e-9_dp*limit, 'plane upper limit')
+    call near(breakdown_adjustment(2*limit, ri, 0.0_dp, 0.0_dp, 1e6_dp, breakdown_lower, 0.3_dp), -2*limit, &
+      0.0_dp, 'plane lower limit')
+  end subroutine
+
+  ! Two-particle macroscopic model of Section 2.2 with the parameters of Fig. 3
+  ! (E_r = 5 MV/m, E_bd = 1 MV/m, l0 = 4 nm, p_d0 = 0.3, alpha = 0.2, R_i = 75 um).
+  subroutine zhang_two_particles()
+    real(dp), parameter :: ri = 75e-6_dp, rj = 125e-6_dp, k = 4*acos(-1.0_dp)*eps0
+    type(da_surface) :: si, sj
+    type(da_transfer) :: t
+    real(dp) :: area, qi, qj, dq, aij, aji, limit, sites, previous
+    integer :: n
+    ! Eq. 1 with E = 10 GPa, nu = 0.22, rho = 3800 kg/m3, V = 1 m/s.
+    area = acos(-1.0_dp)*(5*acos(-1.0_dp)*(ri*rj/(ri+rj))**5*3800*(1-0.22_dp**2)/(2*1e10_dp))**0.4_dp
+    call near(sqrt(area), 6.5e-6_dp, 0.5e-6_dp, 'Table 1 contact scale L of about 6.5 um')
+    si = init_da_surface(sphere_area(ri), 4e-9_dp, 0.3_dp, 0.7_dp)
+    sj = init_da_surface(sphere_area(rj), 4e-9_dp, 0.3_dp, 0.7_dp)
+    sites = area/4e-9_dp**2
+    limit = k*1e6_dp*ri**2*rj**2/(ri**2+rj**2)
+    qi = 0.0_dp; qj = 0.0_dp; previous = 0.0_dp
+    do n = 1, 20000
+      call repelled_probabilities(0.2_dp, elementary_charge, pair_contact_field(qi, ri, qj, rj), 5e6_dp, aij, aji)
+      t = da_expected(si, sj, sites, 1.0_dp, aij, aji)
+      call da_apply(si, sj, t, elementary_charge, dq)
+      call apply_pair(qi, qj, dq)
+      dq = breakdown_adjustment(qi, ri, qj, rj, 1e6_dp, breakdown_upper, 0.0_dp)
+      call apply_pair(qi, qj, dq)
+      call require(abs(qi) <= limit*(1+1e-9_dp), 'charge bounded by the breakdown limit')
+      if (n == 200) previous = qi
+    end do
+    ! p_d0 < 0.5 with positive carriers: the small particle gains carriers.
+    call require(previous > 0.0_dp, 'small particle charges positively for p_d0 = 0.3')
+    call near(qi, limit, 1e-6_dp*limit, 'final charge is the breakdown saturation charge')
+    call near(qi+qj, 0.0_dp, 1e-25_dp, 'two-particle conservation')
+  end subroutine
+
+  subroutine test_donor_acceptor()
+    type(da_surface) :: small, large, a, b, wall
+    type(da_transfer) :: t, swapped
+    type(da_statistics) :: st
+    type(charge_statistics) :: mosaic
+    real(dp) :: uu(da_uniform_count), dq, qs, ql, total, square, net, l0, patch, n, alpha
+    real(dp) :: donors0, acceptors0
+    integer(8) :: rng
+    integer :: k, m
+
+    call near(inverse_normal_cdf(0.5_dp), 0.0_dp, 1e-12_dp, 'normal median')
+    call near(inverse_normal_cdf(0.975_dp), 1.959963984540054_dp, 1e-8_dp, 'normal 97.5%')
+    call near(inverse_normal_cdf(0.001_dp), -3.090232306167813_dp, 1e-8_dp, 'normal tail')
+    call binomial_moments(20.0_dp, 0.3_dp, 1e-3_dp, 'binomial inversion')
+    call binomial_moments(20.0_dp, 0.8_dp, 1e-3_dp, 'binomial mirrored')
+    call binomial_moments(1.0e12_dp, 1.0e-11_dp, 1e-3_dp, 'binomial rare events')
+    call binomial_moments(1.0e6_dp, 0.4_dp, 2e-3_dp, 'binomial normal branch')
+    call near(binomial_draw(0.0_dp, 0.5_dp, 0.3_dp), 0.0_dp, 0.0_dp, 'no trials')
+    call near(binomial_draw(7.0_dp, 1.0_dp, 0.3_dp), 7.0_dp, 0.0_dp, 'certain success')
+    call near(binomial_draw(7.0_dp, 0.0_dp, 0.3_dp), 0.0_dp, 0.0_dp, 'certain failure')
+
+    call near(da_patch_count(10.5e-14_dp, 1e-7_dp), 10.0_dp, 0.0_dp, 'whole patches only')
+    call near(da_patch_count(-1.0_dp, 1e-7_dp), 0.0_dp, 0.0_dp, 'no negative area')
+    call field_and_breakdown()
+
+    l0 = 1e-9_dp; patch = 10e-9_dp; n = 100.0_dp; alpha = 0.1_dp
+    ! n = 1 with acceptor = 1 - donor reduces to the stateless mosaic kernel.
+    a = da_surface(1e8_dp, 3e7_dp, 7e7_dp)
+    b = da_surface(4e8_dp, 2e8_dp, 2e8_dp)
+    st = da_moments(a, b, 1000.0_dp, 1.0_dp, alpha, alpha)
+    mosaic = mosaic_statistics(1000, 0.3_dp, 0.5_dp, alpha)
+    call near(elementary_charge*(st%mean_ij-st%mean_ji), mosaic%mean, 1e-12_dp*abs(mosaic%mean), 'mosaic mean limit')
+    call near(elementary_charge*st%sigma_net, mosaic%sigma, 1e-12_dp*mosaic%sigma, 'mosaic sigma limit')
+
+    ! Sample moments against the analytic ones, patches of 100 sites.
+    st = da_moments(a, b, 400.0_dp, n, alpha, 0.5_dp*alpha)
+    rng = 12345_8; total = 0.0_dp; square = 0.0_dp; m = 40000
+    do k = 1, m
+      uu = [uniform(rng), uniform(rng), uniform(rng), uniform(rng)]
+      t = da_sample(a, b, 400.0_dp, n, alpha, 0.5_dp*alpha, uu)
+      call require(abs(t%n_ij-anint(t%n_ij))+abs(t%n_ji-anint(t%n_ji)) <= 0.0_dp, 'integer carriers')
+      net = t%n_ij-t%n_ji
+      total = total+net; square = square+net*net
+    end do
+    total = total/m
+    call near(total, st%mean_ij-st%mean_ji, 4*st%sigma_net/sqrt(real(m,dp)), 'sampled mean')
+    call near(sqrt(square/m-total**2), st%sigma_net, 0.03_dp*st%sigma_net, 'sampled sigma')
+
+    ! Conservation, orientation symmetry and bounded depletion.
+    small = init_da_surface(sphere_area(10e-6_dp), l0, 0.2_dp, 0.6_dp)
+    large = init_da_surface(sphere_area(40e-6_dp), l0, 0.2_dp, 0.6_dp)
+    t = da_expected(small, large, 50.0_dp, n, alpha, alpha)
+    swapped = da_expected(large, small, 50.0_dp, n, alpha, alpha)
+    call near(t%n_ij, swapped%n_ji, 1e-9_dp, 'orientation swap')
+    ! Fractions differ only by the rounding of the site counts to integers.
+    call near(t%n_ij, t%n_ji, 1e-6_dp*t%n_ij, 'same state has no mean drift')
+    qs = 0.0_dp; ql = 0.0_dp; rng = 777_8
+    donors0 = small%donors+large%donors; acceptors0 = small%acceptors+large%acceptors
+    do k = 1, 2000
+      uu = [uniform(rng), uniform(rng), uniform(rng), uniform(rng)]
+      t = da_sample(small, large, 50.0_dp, n, alpha, alpha, uu)
+      call da_apply(small, large, t, -elementary_charge, dq)
+      call apply_pair(qs, ql, dq)
+      call require(min(small%donors, small%acceptors, large%donors, large%acceptors) >= 0.0_dp, 'nonnegative sites')
+    end do
+    call near(qs+ql, 0.0_dp, 1e-25_dp, 'donor-acceptor charge conservation')
+    call near(donors0-small%donors-large%donors, acceptors0-small%acceptors-large%acceptors, 0.0_dp, 'one acceptor per donor')
+    a = init_da_surface(sphere_area(10e-6_dp), l0, 0.2_dp, 0.6_dp)
+    call near(qs, elementary_charge*((a%donors-small%donors)-(a%acceptors-small%acceptors)), 1e-25_dp, &
+      'charge equals site ledger')
+
+    ! Mean-field size trend. Electron carriers, acceptors more abundant than
+    ! donors: the small grain loses its donors faster and charges negatively.
+    small = init_da_surface(sphere_area(10e-6_dp), l0, 0.2_dp, 0.6_dp)
+    large = init_da_surface(sphere_area(40e-6_dp), l0, 0.2_dp, 0.6_dp)
+    qs = 0.0_dp; ql = 0.0_dp
+    do k = 1, 20000
+      t = da_expected(small, large, 1.0e4_dp, n, alpha, alpha)
+      call da_apply(small, large, t, -elementary_charge, dq)
+      call apply_pair(qs, ql, dq)
+    end do
+    call require(qs < 0.0_dp .and. ql > 0.0_dp, 'small grain negative when acceptors outnumber donors')
+    ! Equal donor and acceptor fractions deplete symmetrically: no mean drift.
+    small = init_da_surface(sphere_area(10e-6_dp), l0, 0.4_dp, 0.4_dp)
+    large = init_da_surface(sphere_area(40e-6_dp), l0, 0.4_dp, 0.4_dp)
+    qs = 0.0_dp; ql = 0.0_dp
+    do k = 1, 20000
+      t = da_expected(small, large, 1.0e4_dp, n, alpha, alpha)
+      call da_apply(small, large, t, -elementary_charge, dq)
+      call apply_pair(qs, ql, dq)
+    end do
+    call near(qs, 0.0_dp, 1e-22_dp, 'symmetric fractions give no size polarity')
+
+    ! Exhaustion is bounded by the scarcer side.
+    a = da_surface(100.0_dp, 100.0_dp, 0.0_dp)
+    wall = da_surface(1.0e30_dp, 0.0_dp, 1.0e30_dp)
+    t = da_expected(a, wall, 1.0e6_dp, n, 1.0_dp, 1.0_dp)
+    call near(t%n_ij, 100.0_dp, 0.0_dp, 'cannot donate more than remains')
+    call da_apply(a, wall, t, -elementary_charge, dq)
+    call near(dq, 100*elementary_charge, 1e-30_dp, 'losing electrons charges positively')
+    call near(a%donors, 0.0_dp, 0.0_dp, 'donors exhausted')
+  end subroutine
+
   subroutine require(condition,message)
     logical,intent(in)::condition
     character(*),intent(in)::message

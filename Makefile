@@ -13,9 +13,12 @@ $(BUILD)/test_tribocharging: test/test_tribocharging.f90 $(BUILD)/libtribochargi
 	$(FC) $(FFLAGS) -I$(BUILD) $^ -o $@
 $(BUILD)/bipolar: example/bipolar.f90 $(BUILD)/libtribocharging.a
 	$(FC) $(FFLAGS) -I$(BUILD) $^ -o $@
+$(BUILD)/donor_acceptor: example/donor_acceptor.f90 $(BUILD)/libtribocharging.a
+	$(FC) $(FFLAGS) -I$(BUILD) $^ -o $@
 test: $(BUILD)/test_tribocharging
 	./$(BUILD)/test_tribocharging
-example: $(BUILD)/bipolar
+example: $(BUILD)/bipolar $(BUILD)/donor_acceptor
 	./$(BUILD)/bipolar
+	./$(BUILD)/donor_acceptor
 clean:
 	rm -rf $(BUILD)

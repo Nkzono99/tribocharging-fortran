@@ -4,3 +4,4 @@
 *.a
 *.smod
 __pycache__/
+_handoff/
