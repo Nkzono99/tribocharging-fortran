@@ -11,3 +11,11 @@ example/donor_acceptor.f90（10 µm と 40 µm の粒子、donor 0.2、acceptor 
 
 同日、反発電場と絶縁破壊（Zhang et al. 2024 の式 12、14–16）を追加。テストは論文 Fig. 3 の 2 粒子の条件も実行する。
 同じコンパイラ、PBS ジョブ: PASS（上と同じ行）。
+
+同日、モデルの設定型 da_model と高水準の da_exchange / da_discharge、mesoscopic モデル（論文 2.1 節）、
+衝突の最大接触面積（式 1）、点電荷の電場を追加。同じコンパイラ、PBS ジョブ（752828）で make test:
+ PASS: charge conservation, saturation, Hertz geometry, reservoir depletion, size trend, mosaic statistics, SSM moments, donor-acceptor (macroscopic and mesoscopic)
+mesoscopic モデル 20 回の平均と巨視的モデルの比較（論文 Fig. 3 の条件: R_i = 75 µm、E_r = 5 MV/m、E_bd = 1 MV/m、
+接触 4000 回。回帰テストには入れていない一度きりの確認）: 3000〜4000 回目の移動電荷の相対差は
+粒径比 1.5 で −0.5〜+9%、2 で −5〜0%、4 で −5〜−3%。20 回の平均なので、ばらつきと系統差は分けられていない。
+核の所要時間（1 呼び出し、同じ計算ノード）: da_exchange 決定論 14 ns、確率的 96〜110 ns（二項乱数が 67〜105 ns）。

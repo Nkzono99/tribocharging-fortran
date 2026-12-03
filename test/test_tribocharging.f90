@@ -10,6 +10,8 @@ program test_tribocharging
   integer :: k
   call test_donor_acceptor()
   call zhang_two_particles()
+  call model_interface()
+  call mesoscopic()
   r1=10e-6_dp; r2=40e-6_dp; a=1e-12_dp
   response=sphere_inverse_capacitance(r1)+sphere_inverse_capacitance(r2)
   q1=0.0_dp; q2=0.0_dp
@@ -90,7 +92,7 @@ program test_tribocharging
   moments=ssm_particle_moments(ref,0.0_dp)
   call near(moments%mean+moments%sigma,0.0_dp,1e-30_dp,'SSM zero sites')
   print *, 'PASS: charge conservation, saturation, Hertz geometry, reservoir depletion, size trend, ', &
-    'mosaic statistics, SSM moments, donor-acceptor'
+    'mosaic statistics, SSM moments, donor-acceptor (macroscopic and mesoscopic)'
 contains
   ! Park-Miller generator with 64-bit products (no signed overflow).
   function uniform(state) result(x)
@@ -193,6 +195,116 @@ contains
     call require(previous > 0.0_dp, 'small particle charges positively for p_d0 = 0.3')
     call near(qi, limit, 1e-6_dp*limit, 'final charge is the breakdown saturation charge')
     call near(qi+qj, 0.0_dp, 1e-25_dp, 'two-particle conservation')
+  end subroutine
+
+  ! da_model, da_exchange and da_discharge against the low-level kernels.
+  subroutine model_interface()
+    real(dp), parameter :: ri = 75e-6_dp, rj = 125e-6_dp, k = 4*acos(-1.0_dp)*eps0
+    type(da_model) :: m
+    type(da_surface) :: a, b, c, d, wall
+    type(da_transfer) :: t
+    real(dp) :: dq, used, aij, aji, uu(da_uniform_count), e(3), field, q
+    m%repelling_field = 1e7_dp
+    m%carrier_charge = -elementary_charge
+    a = init_da_surface(sphere_area(ri), m%site_length, 0.3_dp, 0.7_dp)
+    b = init_da_surface(sphere_area(rj), m%site_length, 0.2_dp, 0.6_dp)
+    c = a; d = b
+    ! Deterministic: Eq. 11 over all of the area, no remainder.
+    call da_exchange(m, a, b, 2.5e-11_dp, 3e6_dp, dq, used)
+    call repelled_probabilities(0.2_dp, -elementary_charge, 3e6_dp, 1e7_dp, aij, aji)
+    t = da_expected(c, d, 2.5e-11_dp/m%site_length**2, 1.0_dp, aij, aji)
+    call near(used, 2.5e-11_dp, 0.0_dp, 'deterministic exchange uses all area')
+    call near(dq, elementary_charge*(t%n_ij-t%n_ji), 1e-12_dp*abs(dq), 'da_exchange equals Eq. 11')
+    call near(a%donors, c%donors-t%n_ij, 1e-6_dp, 'da_exchange updates the ledger')
+    ! Stochastic: whole patches, remainder returned.
+    m%stochastic = .true.
+    uu = [0.3_dp, 0.6_dp, 0.2_dp, 0.8_dp]
+    call da_exchange(m, a, b, 2.5e-12_dp, 0.0_dp, dq, used, uu)
+    call near(used, aint(2.5e-12_dp/m%patch_length**2)*m%patch_length**2, 1e-24_dp, 'stochastic uses whole patches')
+    call near(da_sites_per_patch(m), anint((450.0_dp/4.0_dp)**2), 0.0_dp, 'sites per patch')
+    call da_exchange(m, a, b, 1e-14_dp, 0.0_dp, dq, used, uu)
+    call near(used+abs(dq), 0.0_dp, 0.0_dp, 'less than a patch waits')
+    call da_exchange(m, a, b, -1.0_dp, 0.0_dp, dq, used, uu)
+    call near(used+abs(dq), 0.0_dp, 0.0_dp, 'no area, no exchange')
+    ! Active fraction (Eq. 13): a wall particle uses a tenth of its surface.
+    wall = init_da_surface(sphere_area(ri), 4e-9_dp, 0.3_dp, 0.7_dp, 0.1_dp)
+    call near(wall%sites, 0.1_dp*sphere_area(ri)/16e-18_dp, 1e-6_dp*wall%sites, 'active fraction scales the sites')
+    call near(wall%donors, anint(0.3_dp*wall%sites), 0.0_dp, 'active fraction donors')
+    ! The local field: contact of i (origin) and j (on +x); n_ij = -x. Summing
+    ! the point fields of both centres at the contact point gives the pair field.
+    q = 1e-13_dp
+    e = point_charge_field(q, [ri, 0.0_dp, 0.0_dp]) + point_charge_field(-2*q, [-rj, 0.0_dp, 0.0_dp])
+    field = dot_product(e, [-1.0_dp, 0.0_dp, 0.0_dp])
+    call near(field, pair_contact_field(q, ri, -2*q, rj), 1e-12_dp*abs(field), 'point fields sum to the pair field')
+    call near(sum(abs(point_charge_field(q, [0.0_dp, 0.0_dp, 0.0_dp]))), 0.0_dp, 0.0_dp, 'no self field')
+    ! Breakdown with an explicit field: a neighbour can push the contact over E_bd.
+    m%breakdown_field = 1e6_dp
+    m%breakdown = breakdown_upper
+    call near(da_discharge(m, 0.0_dp, ri, 0.0_dp, rj, 0.5e6_dp, 0.0_dp), 0.0_dp, 0.0_dp, 'below breakdown')
+    call near(da_discharge(m, 0.0_dp, ri, 0.0_dp, rj, 3e6_dp, 0.0_dp), &
+      k*ri**2*rj**2/(ri**2+rj**2)*2e6_dp, 1e-9_dp*k*ri**2*2e6_dp, 'upper limit with the local field')
+    call near(da_discharge(m, 0.0_dp, ri, 0.0_dp, rj, -3e6_dp, 0.0_dp), &
+      -k*ri**2*rj**2/(ri**2+rj**2)*2e6_dp, 1e-9_dp*k*ri**2*2e6_dp, 'upper limit, other sign')
+    ! Eq. 1 against the closed form.
+    call near(hertz_impact_area(ri, rj, 3800.0_dp, 1.0_dp, 1e10_dp, 0.22_dp), &
+      acos(-1.0_dp)*(5*acos(-1.0_dp)*(ri*rj/(ri+rj))**5*3800*(1-0.22_dp**2)/(2*1e10_dp))**0.4_dp, 1e-25_dp, 'Eq. 1')
+    call near(hertz_impact_area(ri, 0.0_dp, 3800.0_dp, 1.0_dp, 1e10_dp, 0.22_dp), &
+      hertz_impact_area(ri, 1e30_dp, 3800.0_dp, 1.0_dp, 1e10_dp, 0.22_dp), 1e-22_dp, 'Eq. 1 against a plane')
+  end subroutine
+
+  ! Mesoscopic model (Section 2.1): patch map, conservation and ledger.
+  subroutine mesoscopic()
+    real(dp), parameter :: ri = 20e-6_dp, rj = 40e-6_dp
+    type(da_model) :: m
+    type(meso_surface) :: a, b
+    real(dp), allocatable :: u(:)
+    real(dp) :: area, qi, qj, dq, lost_a, gained_a, n_ele, donors, total_patches
+    integer(8) :: rng
+    integer :: n, k
+    m%patch_length = 450e-9_dp
+    m%carrier_charge = elementary_charge
+    m%repelling_field = 5e6_dp
+    n_ele = da_sites_per_patch(m)
+    rng = 31_8
+    n = meso_patch_total(ri, m%patch_length)
+    allocate(u(n))
+    do k = 1, n
+      u(k) = uniform(rng)
+    end do
+    call meso_init(a, m, ri, 0.3_dp, u)
+    total_patches = 4*acos(-1.0_dp)*ri**2/m%patch_length**2
+    call near(real(size(a%kind), dp), total_patches, 0.02_dp*total_patches, 'patches of about l^2')
+    donors = count(a%kind == patch_donor)
+    call near(donors/size(a%kind), 0.3_dp, 0.01_dp, 'donor patch fraction')
+    call require(count(a%kind == patch_inert) == 0, 'acceptor probability defaults to 1 - p_d')
+    call require(all(abs(a%remaining-n_ele) <= 0), 'patches start full')
+    deallocate(u)
+    n = meso_patch_total(rj, m%patch_length)
+    allocate(u(n))
+    do k = 1, n
+      u(k) = uniform(rng)
+    end do
+    call meso_init(b, m, rj, 0.3_dp, u, 0.5_dp)
+    call require(count(b%kind == patch_inert) > 0, 'explicit acceptor probability leaves inert patches')
+    deallocate(u)
+    area = 25e-12_dp
+    call require(meso_uniform_count(m, area) == 4+nint(5e-6_dp/m%patch_length)**2, 'uniforms per contact')
+    allocate(u(meso_uniform_count(m, area)))
+    qi = 0; qj = 0
+    do n = 1, 300
+      do k = 1, size(u)
+        u(k) = uniform(rng)
+      end do
+      call meso_exchange(m, a, b, area, pair_contact_field(qi, ri, qj, rj), u, dq)
+      call apply_pair(qi, qj, dq)
+      call require(all(a%remaining >= 0) .and. all(b%remaining >= 0), 'patch counts stay nonnegative')
+    end do
+    call require(abs(qi) > 0, 'mesoscopic contacts exchange charge')
+    call near(qi+qj, 0.0_dp, 1e-25_dp, 'mesoscopic conservation')
+    ! Carriers that left a's donor patches minus those that filled its acceptor patches.
+    lost_a = sum(n_ele-a%remaining, mask=a%kind == patch_donor)
+    gained_a = sum(n_ele-a%remaining, mask=a%kind == patch_acceptor)
+    call near(qi, -elementary_charge*(lost_a-gained_a), 1e-25_dp, 'mesoscopic charge equals the patch ledger')
   end subroutine
 
   subroutine test_donor_acceptor()

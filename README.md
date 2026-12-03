@@ -8,7 +8,7 @@ DEM・BEM・粒子追跡コードから独立して利用できる接触帯電�
 
 | モデル | 内容 | 状態 |
 |---|---|---|
-| [巨視的 donor–acceptor](docs/models/donor_acceptor.md) | 粒子ごとの donor・acceptor の残数と、新しく触れた面積に応じた電荷移動。接点の電場による移動確率の増減と絶縁破壊による放電を含む（Zhang, Ozel & Hartzell 2024） | 実装済み |
+| [donor–acceptor](docs/models/donor_acceptor.md) | Zhang, Ozel & Hartzell (2024) の巨視的モデルと mesoscopic モデル。粒子ごとの donor・acceptor の残数と新しく触れた面積に応じた電荷移動、接点の電場による移動確率の増減、絶縁破壊による放電 | 実装済み |
 | [condenser](docs/models/condenser.md) | 有効接触電位差と静電的な逆向きフィードバックによる電荷移動 | 開発中 |
 | [donor リザーバー](docs/models/reservoir.md) | 有限の高エネルギー電子リザーバーと接触面積による双極性帯電 | 開発中 |
 | [mosaic](docs/models/mosaic.md) | 独立した donor/acceptor サイト対の平均・分散と抽選（1 回の接触のみ） | 開発中 |
@@ -64,7 +64,7 @@ call apply_pair(qi, qj, dq)
 
 ## Next steps
 
-1. GRAIN には `[tribocharging] model = "donor_acceptor"` として接続済み（電荷輸送のみ）。BEACH 側の初期電荷の読み込みは未実装。
-2. Zhang et al. (2024) の振動実験の条件（約 1 万粒子、3 分）を DEM で再現し、粒径による極性と電荷分布を比較する。近傍粒子を含めた電場とクーロン力は未実装。
+1. GRAIN には `[tribocharging] model = "donor_acceptor"` として接続済み。近傍粒子を含めた接点の電場（`field = "local"`）とクーロン力（`coulomb_force = true`）は GRAIN 側で計算する。BEACH 側の初期電荷の読み込みは未実装。
+2. Zhang et al. (2024) の振動実験の条件（約 1 万粒子、3 分）を GRAIN で再現し、粒径による極性と電荷分布を比較する。
 3. PRX 2026 SSM の切断歪正規分布サンプリング、局所電場・サイト密度の更新を実装・検証する。
 4. 月面鉱物ペア・真空条件の校正データを整理し、プラズマ帯電と接触帯電を結合する。
