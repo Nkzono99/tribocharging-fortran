@@ -1,0 +1,17 @@
+name = "tribocharging"
+version = "0.1.0"
+description = "Independent SI-unit contact electrification kernels for particle simulators"
+[build]
+auto-executables = false
+auto-tests = false
+auto-examples = false
+[library]
+source-dir = "src"
+[[test]]
+name = "test_tribocharging"
+source-dir = "test"
+main = "test_tribocharging.f90"
+[[example]]
+name = "bipolar"
+source-dir = "example"
+main = "bipolar.f90"

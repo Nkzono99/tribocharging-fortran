@@ -1,0 +1,6 @@
+/build/
+*.mod
+*.o
+*.a
+*.smod
+__pycache__/

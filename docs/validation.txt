@@ -1,0 +1,5 @@
+GNU Fortran (Debian 14.2.0-19) 14.2.0
+Commands: make clean; make test; make example
+ PASS: charge conservation, saturation, Hertz geometry, reservoir depletion, size trend, mosaic statistics, SSM moments
+Synthetic repeated-contact example, final row:
+2000, -4.579957775164609E-14,  4.579957775164609E-14,  5.669444692731878E+05,  1.913064191066865E+07
