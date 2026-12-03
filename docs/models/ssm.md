@@ -1,18 +1,31 @@
-# Stochastic scaling model (SSM), moment kernel
+# 確率的スケーリングモデル（SSM）のモーメント
 
-**Status: in development.** A partial port of Grosshans et al. (2026): moment scaling only; no distribution sampler, site update or field dependence. Do not use it for quantitative prediction.
+**状態: 開発中。** Grosshans et al. (2026) の部分的な移植で、モーメントのスケーリングだけがあります。分布からの抽選、サイトの更新、電場依存はありません。 定量的な予測には使えません。
 
 ## API
 
-| Procedure | Purpose |
+| 手続き | 役割 |
 |---|---|
-| `ssm_particle_moments(ref, site_ratio)` | Mean, standard deviation and skewness of the outgoing charge (`transfer_moments`) |
-| `ssm_wall_transfer(ref, site_ratio)` | Deterministic wall contribution |
+| `ssm_particle_moments(ref, site_ratio)` | 粒子から出る電荷の平均、標準偏差、歪度（`transfer_moments`） |
+| `ssm_wall_transfer(ref, site_ratio)` | 壁の決定論的な寄与 |
 
-## Model
+## モデル
 
-Grosshans et al., PRX 16, 011023, uses reference single-impact statistics to scale signed outgoing charge from particles and conductive walls. `ssm_reference` stores the mean, standard deviation, skewness and observed minimum of net particle impact charge under reference conditions. Following Eqs. 11a–d in the arXiv v2 text (see reference), `ssm_particle_moments` provides outgoing-charge mean, standard deviation and skewness as functions of the relative active site count, and `ssm_wall_transfer` gives the deterministic wall contribution. The caller supplies the site ratio (contact area ratio × activity ratio × remaining density ratio; omit depletion for a regenerating wall). For the signed outgoing particle charge Q_i and outgoing partner charge Q_j, net increment on i is `Q_j-Q_i`; for a grounded wall use `Q_wall-Q_i`. A zero particle-site ratio gives degenerate zero transfer; skewness is mathematically undefined and returned as zero by convention.
+Grosshans et al.（PRX 16, 011023）は、基準となる 1 回の衝突の統計を使い、粒子と導体壁から出る符号つきの電荷をスケールします。
 
-This is deliberately an incomplete SSM port. The reference-minimum interpretation, admissible skewness, truncated skew-normal sampling with correct normalization, field-dependent activity, site depletion/regeneration, impact mechanics and the paper's reference calibration all need verification before it can predict collision-by-collision charge. No atmospheric-pressure experimental parameters have been silently adopted for lunar vacuum. Different-material insulating pairs are not an established validated use case of that paper.
+- `ssm_reference` は、基準条件での粒子の正味の衝突電荷の平均、標準偏差、歪度、観測された最小値を持ちます。
+- `ssm_particle_moments` は、arXiv v2 の式 11a–d に従い、出ていく電荷の平均、標準偏差、歪度を、活性サイト数の相対値の関数として返します。`ssm_wall_transfer` は壁の決定論的な寄与を返します。
+- サイトの比（接触面積の比 × 活性の比 × 残っている密度の比）は呼び出し側が渡します。回復する壁では枯渇の項を省きます。
+- 粒子から出る符号つき電荷を `Q_i`、相手から出る電荷を `Q_j` とすると、i の正味の増分は `Q_j - Q_i` です。接地した壁では `Q_wall - Q_i` を使います。
+- 粒子のサイト比が 0 のとき、移動は 0 に縮退します。歪度は数学的に定義できないので、約束として 0 を返します。
 
-Notation, sign convention and references: [models.md](../models.md).
+これは意図的に不完全な SSM の移植です。衝突ごとの電荷を予測できるようにするには、次の点の検証が必要です。
+
+- 基準の最小値の解釈と、許される歪度の範囲
+- 正しく規格化した、切断つきの歪正規分布からの抽選
+- 電場に依存する活性、サイトの枯渇と回復、衝突の力学
+- 論文の基準条件の校正
+
+大気圧の実験のパラメータを、月面の真空に黙って流用してはいません。異なる材料の絶縁体の対は、この論文で確立・検証された使い方ではありません。
+
+記法、符号の約束、参考文献は [models.md](../models.md) にあります。

@@ -1,23 +1,28 @@
-# Condenser-inspired contact law
+# condenser 型の接触則
 
-**Status: in development.** A phenomenological linear-response closure devised here, not the implementation of a published model. Do not use it for quantitative prediction.
+**状態: 開発中。** ここで考えた現象論的な線形応答の閉じ方で、特定の論文のモデルの実装ではありません。 定量的な予測には使えません。
 
 ## API
 
-| Procedure | Purpose |
+| 手続き | 役割 |
 |---|---|
-| `condenser_transfer(area, coefficient, v_intrinsic, v_electrostatic, response)` | Charge increment of body i |
-| `sphere_inverse_capacitance(radius)` | `1/C` of an isolated sphere, for `response` |
+| `condenser_transfer(area, coefficient, v_intrinsic, v_electrostatic, response)` | 物体 i の電荷の増分 |
+| `sphere_inverse_capacitance(radius)` | 孤立球の `1/C`（`response` に使う） |
 
-## Model
+## モデル
 
-Let `C_c = k_c A` (F), `V*` be the intrinsic contact driving voltage, `V_el = V_i - V_j` the existing electrostatic voltage difference, and `g = d(V_i - V_j)/d(dq)` (V/C). The implicit linear-response closure is
+`C_c = k_c A`（F）を接触の容量、`V*` を接触に固有の駆動電圧、`V_el = V_i - V_j` をすでにある静電的な電位差、`g = d(V_i - V_j)/d(dq)`（V/C）を応答とします。陰的な線形応答の閉じ方は次のとおりです。
 
 ```
 dq = C_c (V* - V_el - g dq)
-   = C_c / (1 + C_c g) * (V* - V_el).
+   = C_c / (1 + C_c g) * (V* - V_el)
 ```
 
-`g >= 0` yields a monotone approach toward equilibrium under repeated identical contacts if the host updates `V_el` consistently. For two isolated spheres neglecting mutual capacitance, `g = 1/C_i + 1/C_j`. This is a numerically convenient closure devised here, not a verbatim reproduction of a particular paper. `k_c` is an effective per-event coefficient in F/m². When interpreted as transfer of electrons driven by effective work function, `V* = (W_j - W_i)/e` for W in joules (or numerical difference in eV expressed in volts). Absolute work functions of insulators need not be well-defined; material-specific calibration is required. A neutral identical-material pair with identical effective work function has no deterministic drive. BEM-derived `V_el` and `g` should account for local capacitance and the separation/contact geometry. A literal difference of potential at coincident contact points is not sufficient. Setting `g=0` leaves an explicit increment; do not do so when feedback is needed to avoid overshoot.
+- `g >= 0` なら、ホストが `V_el` を整合的に更新する限り、同じ接触の繰り返しで平衡に単調に近づきます。相互容量を無視した 2 つの孤立球では `g = 1/C_i + 1/C_j` です。
+- `k_c` は 1 イベントあたりの有効な係数（F/m²）です。
+- 有効な仕事関数による電子の移動とみなすなら、`V* = (W_j - W_i)/e`（W はジュール。eV の差をそのままボルトとしてもよい）です。絶縁体では仕事関数の絶対値がよく定義できないことがあり、材料ごとの校正が必要です。
+- 中性で、材料と有効な仕事関数が同じ粒子対には、決定論的な駆動力はありません。
+- BEM から `V_el` と `g` を得るときは、局所的な容量と、離れるときの形状を考慮する必要があります。接点で一致する 2 点の電位の差をそのまま使うだけでは足りません。
+- `g = 0` にすると陽的な増分になります。行き過ぎを防ぐのにフィードバックが必要な場合は使わないでください。
 
-Notation, sign convention and references: [models.md](../models.md).
+記法、符号の約束、参考文献は [models.md](../models.md) にあります。

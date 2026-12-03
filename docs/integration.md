@@ -1,39 +1,69 @@
-# Integration notes
+# 導入の手引き
 
-## Interface boundary
+## インターフェースの境界
 
-This library must not depend on GRAIN, BEACH, a DEM contact table, BEM mesh objects, an MPI runtime or a specific RNG. The host supplies an event, calls a model and applies the increment. A model must be selected explicitly, not summed by default. Inputs should be validated once at configuration/init and physical units documented. Host particle IDs and orientation are not part of the numerical kernels.
+このライブラリは、GRAIN、BEACH、DEM の接点表、BEM のメッシュ、MPI の実行環境、特定の乱数生成器のどれにも依存しません。
 
-## GRAIN (DEM)
+- ホスト（呼び出し側のコード）がイベントを用意し、モデルを呼び、増分を適用します。
+- モデルは明示的に 1 つ選びます。既定で足し合わせることはしません。
+- 入力の検証は設定の読み込み時か初期化時に 1 回行い、物理単位を文書に書きます。
+- ホストの粒子 ID と向きは、数値計算の核には含めません。
 
-Related issue: https://github.com/Nkzono99/GRAIN/issues/8
+## GRAIN（DEM）
 
-Status: GRAIN carries a copy of `src/tribocharging.f90` and drives the donor–acceptor kernels from `src/grain_tribocharging.f90` (spheres only, charge transport without force feedback). It applies the kernel once per step to newly formed contact area (beyond the contact's previous maximum by default, or every increase as in Zhang et al.), evaluates the repelling field and breakdown from the charges of the two bodies in contact, draws uniforms from a stateless hash of (seed, particle IDs, periodic image, step, batch), treats the floor as an undepleted reservoir with a separate charge ledger, and stores charge, site counts and used contact area in checkpoints. The notes below remain the design guidance for further models.
+関連 issue: https://github.com/Nkzono99/GRAIN/issues/8
 
-- Introduce particle charge and material properties (optional, defaults disabled); add surface reservoir state only when required. Preserve in restart and output; include caller RNG state and unfinished contact events in checkpoints.
-- Use an existing contact identity, max physical contact area over the lifetime, contact velocity and optional contact location in each body coordinate system. For an impact-closure, evaluate once on separation. Do not invoke an event model once per integration step. Static contacts and sliding require separately calibrated area-increment or current laws; a terminal event-only approach misses contacts that never separate.
-- For each event call the selected kernel, update both bodies by `apply_pair`, and record equal/opposite increments and the location. For wall contacts account for wall charge or grounded reservoir separately. For rigid clumps use true or effective nonoverlapping contact regions rather than blindly summing coincident proxy sphere areas.
-- Initially omit electrostatic forces from dynamics to isolate charge evolution. An optional linear capacitance response is meaningful only at the assumed geometry and field boundary conditions. To include force feedback, validate self-force exclusion, pair symmetry and near-field/adhesion effects.
-- For parallel processing use a deterministic event ownership/order or thread-local accumulation for independent pair increments; history-dependent models must not simultaneously mutate the same surface reservoir. The host supplies random variates (stable event-key RNG or documented stream/restart policy).
+### 現状
 
-## BEACH (BEM + plasma charging)
+GRAIN は `src/tribocharging.f90` の写しを持ち、`src/grain_tribocharging.f90` から donor–acceptor の核を呼びます。対象は球だけで、電荷は運ぶだけで力には返しません。
 
-Related issue: https://github.com/Nkzono99/BEACH/issues/133
+- 各 step に 1 回、新しく触れた接触面積に核を適用します。既定では接点の過去の最大面積を超えた分、設定によっては Zhang et al. と同じく面積が増えた分すべてです。
+- 反発電場と絶縁破壊は、接触している 2 物体の電荷から評価します。
+- 一様乱数は、（seed、粒子 ID、周期像、step、分割の番号）のハッシュから作り、乱数の状態を持ちません。
+- 床はサイトが減らないリザーバーとして扱い、床に渡った電荷は別に積算します。
+- 電荷、サイトの数、使った接触面積はチェックポイントに保存します。
 
-Initial integration: import an already charged, fixed geometry. Map particle IDs to the mesh; preserve each body's integrated charge to roundoff. Area weighting is a coarse approximation for uniformly distributed charge; a localized deposition model should use contact patches transformed from body to world coordinates. Do not add both the total charge and its patch representation to the same mesh (double counting). Maintain separate diagnostics for contact and plasma sources.
+### 他のモデルを入れるときの指針
 
-Future coupling: return a local electrostatic potential difference or capacitance response to the DEM. Point-charge and isolated-sphere approximations can be inaccurate for dense, touching dielectrics. Define a finite gap/subgrid treatment and assess mesh convergence; distinguish polarization, charge transport, and the imposed field. Force/torque and moving surfaces are outside this kernel.
+- 粒子の電荷と材料の性質を追加します（任意の機能とし、既定では無効）。表面のリザーバーの状態は必要なときだけ追加します。再開用のファイルと出力に保存し、乱数の状態と終わっていない接触イベントもチェックポイントに含めます。
+- 既存の接点の識別子、接触が続く間の最大の物理的な接触面積、接触速度を使います。必要なら、各物体の座標系での接点の位置も使います。衝突を 1 回のイベントとして閉じるモデルは、離れるときに 1 回だけ評価します。イベント型のモデルを積分の step ごとに呼んではいけません。静止した接点や滑りには、別に校正した面積増分の則か電流の則が必要です。離れるときだけ評価する方法では、離れない接点を取りこぼします。
+- イベントごとに選んだ核を呼び、`apply_pair` で両方の物体を更新し、等量で逆符号の増分と位置を記録します。壁との接触では、壁の電荷または接地したリザーバーを別に勘定します。剛体クランプでは、重なった代理球の面積を単純に足さず、重複のない真の（または有効な）接触領域を使います。
+- 最初は静電力を力学に入れず、電荷の発展だけを切り分けます。線形の容量応答は、仮定した形状と電場の境界条件のもとでだけ意味を持ちます。力へのフィードバックを入れるなら、自己力の除外、粒子対の対称性、近接場と付着の効果を検証します。
+- 並列化では、イベントの所有者と順序を決定論的に決めるか、独立な粒子対の増分をスレッドごとに集計します。履歴に依存するモデルで、同じ表面のリザーバーを同時に書き換えてはいけません。乱数はホストが供給します（イベントのキーで決まる乱数か、乱数列と再開の方針を文書化したもの）。
 
-Candidate interchange fields (not yet implemented): event_id, time_s, particle_i, particle_j, contact position and normal, patch area_m2, dq_i_C. Record particle-level total charge separately as a cross-check. Version any actual schema once the current export/import APIs have been reviewed. Store stable IDs and SI units.
+## BEACH（BEM + プラズマ帯電）
 
-## Validation plan
+関連 issue: https://github.com/Nkzono99/BEACH/issues/133
 
-1. Isolated events: conservation, sign convention, no-area/zero-drive conditions, numerical saturation, Hertz consistency, orientation swapping, and reservoir exhaustion.
-2. Synthetic contact sequences: identical materials and unequal sizes, controlled heterogeneous contact networks, donor/acceptor exact vs approximate moments, seed reproducibility.
-3. DEM coupling: time-step convergence, corrected stiffness/area, impact velocity, persistent/rolling/sliding contacts, serial vs parallel and restart, baseline regression when disabled.
-4. Experiment: reproduce literature data with documented reference conditions before asserting quantitative prediction. JSC-1 data at ~70 Torr nitrogen are qualitative benchmarks for lunar vacuum; source parameters are not universal. No lunar material database is bundled.
-5. Coupled study: compare particle charge distributions, surface fields, force/adhesion ratio, dust release, and relaxation with and without contact charging. Distinguish mean drift from stochastic variance growth and do not infer dust release from total charge alone.
+**最初の連携:** すでに帯電した、動かない配置を読み込みます。
 
-## Build integration
+- 粒子 ID をメッシュに対応づけ、物体ごとの電荷の合計を丸め誤差の範囲で保ちます。
+- 面積での重みづけは、電荷が一様に分布するとみなす粗い近似です。局所的に置くモデルでは、接触パッチを物体座標から世界座標に変換して使います。
+- 同じメッシュに、電荷の合計とそのパッチ表現の両方を足してはいけません（二重に数えることになります）。
+- 接触由来とプラズマ由来の診断量は分けて持ちます。
 
-Copy `src/tribocharging.f90` into a host's Fortran dependency source tree, or build as a static library with `make` and link `build/libtribocharging.a` while adding `-Ibuild` for the module file. Module files are compiler/version dependent; build with the same compiler as the host. The included fpm manifest supports a path or git dependency. The exact host build-system changes are intentionally left outside the library.
+**将来の結合:** 局所的な静電電位差または容量応答を DEM に返します。
+
+- 密に詰まって接している誘電体では、点電荷や孤立球の近似が不正確になり得ます。
+- 有限の隙間またはサブグリッドの扱いを決め、メッシュの収束を評価します。分極、電荷の輸送、外から加えた電場を区別します。
+- 力・トルクと動く表面は、この核の範囲外です。
+
+**受け渡すデータの候補（未実装）:** `event_id`、`time_s`、`particle_i`、`particle_j`、接点の位置と法線、パッチの `area_m2`、`dq_i_C`。照合のために、粒子ごとの電荷の合計も別に記録します。実際のスキーマは、いまの出力・読み込みの API を見直してから版をつけます。ID は変わらないものを使い、単位は SI にします。
+
+## 検証の計画
+
+1. **単独のイベント:** 保存、符号の約束、面積 0・駆動 0 の条件、数値的な飽和、Hertz との整合、i と j の入れ替え、リザーバーの枯渇。
+2. **人工的な接触の列:** 同じ材料で粒径が違う場合、制御した不均一な接触網、donor/acceptor の厳密なモーメントと近似の比較、seed による再現性。
+3. **DEM との結合:** 時間刻みの収束、剛性と面積の補正、衝突速度、持続・転がり・滑りの接点、直列と並列、再開、無効にしたときに元の結果と一致すること。
+4. **実験:** 定量的な予測を主張する前に、基準条件が文書化された文献のデータを再現します。約 70 Torr の窒素中の JSC-1 のデータは、月面の真空に対しては定性的な比較対象です。文献のパラメータは普遍的なものではありません。月面物質のデータベースは同梱していません。
+5. **結合した計算:** 接触帯電のあり・なしで、粒子の電荷分布、表面の電場、力と付着の比、ダストの放出、緩和を比べます。平均のずれと確率的な分散の増加を区別し、電荷の合計だけからダストの放出を推論しません。
+
+## ビルドへの組み込み
+
+方法は 3 つあります。
+
+- `src/tribocharging.f90` を、ホストの Fortran のソースにコピーする。
+- `make` で静的ライブラリを作り、`build/libtribocharging.a` をリンクする。モジュールファイルのために `-Ibuild` を加えます。モジュールファイルはコンパイラとその版に依存するので、ホストと同じコンパイラでビルドしてください。
+- 同梱の fpm の manifest を使い、path または git の依存として取り込む。
+
+ホスト側のビルド設定の変更は、このライブラリの範囲に含めていません。

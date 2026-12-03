@@ -1,13 +1,13 @@
 GNU Fortran (Debian 14.2.0-19) 14.2.0
-Commands: make clean; make test; make example
+実行したコマンド: make clean; make test; make example
  PASS: charge conservation, saturation, Hertz geometry, reservoir depletion, size trend, mosaic statistics, SSM moments
-Synthetic repeated-contact example, final row:
+人工的な接触の繰り返しの例（最終行）:
 2000, -4.579957775164609E-14,  4.579957775164609E-14,  5.669444692731878E+05,  1.913064191066865E+07
 
-2026-12-03, donor-acceptor kernels added. GNU Fortran (GCC) 11.5.0, make test in a PBS job:
+2026-12-03、donor–acceptor の核を追加。GNU Fortran (GCC) 11.5.0、PBS ジョブで make test を実行:
  PASS: charge conservation, saturation, Hertz geometry, reservoir depletion, size trend, mosaic statistics, SSM moments, donor-acceptor
-example/donor_acceptor.f90 (10 um and 40 um grains, donor 0.2, acceptor 0.6), final row:
+example/donor_acceptor.f90（10 µm と 40 µm の粒子、donor 0.2、acceptor 0.6）の最終行:
 200000, -7.292077037304127E-12,  7.292077037304127E-12, -7.287549914036034E-12,  7.919391370351921E-02,  4.429753698048058E-01
 
-Same day, repelling field and breakdown (Zhang et al. 2024, Eqs. 12, 14-16) added; the test now also runs
-the two-particle case of their Fig. 3. Same compiler, PBS job: PASS (same line as above).
+同日、反発電場と絶縁破壊（Zhang et al. 2024 の式 12、14–16）を追加。テストは論文 Fig. 3 の 2 粒子の条件も実行する。
+同じコンパイラ、PBS ジョブ: PASS（上と同じ行）。

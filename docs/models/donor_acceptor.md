@@ -1,37 +1,52 @@
-# Macroscopic donor–acceptor model (Zhang, Ozel & Hartzell 2024)
+# 巨視的 donor–acceptor モデル（Zhang, Ozel & Hartzell 2024）
 
-**Status: implemented.** Transfer, site update, field dependence and discharge follow the published equations; the differences from the paper's DEM are listed below. Verified against the paper's two-particle case, not against its vibrated-bed experiment.
+**状態: 実装済み。** 電荷移動、サイトの更新、電場依存、放電は論文の式のとおりです。論文の DEM との違いは末尾にまとめています。論文の 2 粒子の計算条件では確認済みですが、振動層の実験の再現はまだ行っていません。
 
 ## API
 
-| Procedure | Purpose |
+| 手続き | 役割 |
 |---|---|
-| `init_da_surface(area, site_length, donor_fraction, acceptor_fraction)` | Site ledger of a body (`da_surface`) |
-| `da_patch_count(area_new, patch_length)` | Whole patch pairs in newly formed contact area |
-| `da_expected(i, j, n_patches, sites_per_patch, alpha_ij, alpha_ji)` | Deterministic transfer, Eqs. 5/11 |
-| `da_sample(..., uniforms)` | Stochastic transfer with the same mean; needs `da_uniform_count` uniforms |
-| `da_moments(...)` | Mean and standard deviation of the uncapped stochastic transfer |
-| `da_apply(i, j, transfer, carrier_charge, dq)` | Update both ledgers (Eqs. 6/13) and return `dq_i` |
-| `pair_contact_field(q_i, radius_i, q_j, radius_j)` | Field at the contact from the two charges |
-| `repelled_probabilities(alpha, carrier_charge, field, repelling_field, alpha_ij, alpha_ji)` | Field-dependent probabilities, Eqs. 2/12 |
-| `breakdown_adjustment(q_i, radius_i, q_j, radius_j, breakdown_field, mode, uniform)` | Discharge, Eqs. 3/14–16 (`breakdown_upper`, `breakdown_lower`, `breakdown_stochastic`) |
-| `binomial_draw(trials, p, uniform)`, `inverse_normal_cdf(probability)` | Helpers of `da_sample` |
+| `init_da_surface(area, site_length, donor_fraction, acceptor_fraction)` | 物体のサイトの台帳（`da_surface`）を作る |
+| `da_patch_count(area_new, patch_length)` | 新しく触れた面積に入るパッチ対の数（整数個） |
+| `da_expected(i, j, n_patches, sites_per_patch, alpha_ij, alpha_ji)` | 決定論的な移動（式 5/11） |
+| `da_sample(..., uniforms)` | 同じ平均を持つ確率的な移動。一様乱数を `da_uniform_count` 個使う |
+| `da_moments(...)` | 上限で切る前の確率的な移動の平均と標準偏差 |
+| `da_apply(i, j, transfer, carrier_charge, dq)` | 両方の台帳を更新し（式 6/13）、`dq_i` を返す |
+| `pair_contact_field(q_i, radius_i, q_j, radius_j)` | 2 物体の電荷による接点の電場 |
+| `repelled_probabilities(alpha, carrier_charge, field, repelling_field, alpha_ij, alpha_ji)` | 電場に応じた移動確率（式 2/12） |
+| `breakdown_adjustment(q_i, radius_i, q_j, radius_j, breakdown_field, mode, uniform)` | 放電（式 3/14–16）。`mode` は `breakdown_upper`、`breakdown_lower`、`breakdown_stochastic` |
+| `binomial_draw(trials, p, uniform)`、`inverse_normal_cdf(probability)` | `da_sample` の補助 |
 
-## Model
+## モデル
 
-This is the model intended for DEM use. It keeps the single-contact statistics of the mosaic picture ([mosaic.md](mosaic.md); Grosjean & Waitukaitis, Eqs. 1–5) and adds a per-body ledger of the sites that remain, so that repeated contacts deplete a surface. It implements the macroscopic model of Zhang, Ozel & Hartzell (2024), which replaces resolved surface patches by per-particle donor and acceptor densities and newly formed contact area: `da_expected` is their Eqs. 5/11, `da_apply` their Eqs. 6/13, `repelled_probabilities` their Eqs. 2/12 and `breakdown_adjustment` their Eqs. 3/14–16. `da_sample` adds a stochastic variant whose mean is Eq. 11. The differences from the paper are listed at the end of this section.
+DEM で使うことを想定したモデルです。1 回の接触の統計は mosaic の描像（[mosaic.md](mosaic.md)、Grosjean & Waitukaitis の式 1–5）と同じで、それに物体ごとの「残っているサイトの台帳」を加えています。接触を繰り返すと表面のサイトが減っていきます。
 
-State of body i (`da_surface`): number of sites `sites = S_i/l0²`, remaining donors `D_i` and acceptors `A_i`, with fractions `p_i = D_i/sites`, `s_i = A_i/sites` and `p_i + s_i <= 1`. A donor holds one transferable carrier of signed charge `q_c` (electron: `-e`); an acceptor can take one. Sites of one kind are correlated over a patch of side `l`, i.e. `n = (l/l0)²` sites.
+Zhang, Ozel & Hartzell (2024) の巨視的モデルは、表面のパッチを個別に追う代わりに、粒子ごとの donor・acceptor の密度と新しく触れた面積で電荷移動を表します。対応は次のとおりです。
 
-For a newly formed contact area `dA` the host counts whole patch pairs `N = floor(dA/l²)` (`da_patch_count`) and keeps the remainder pending. Each patch pair is independently
+| 手続き | 論文の式 |
+|---|---|
+| `da_expected` | 式 5/11 |
+| `da_apply` | 式 6/13 |
+| `repelled_probabilities` | 式 2/12 |
+| `breakdown_adjustment` | 式 3/14–16 |
+
+`da_sample` は、平均が式 11 に一致する確率的な版で、ここで追加したものです。
+
+### 状態
+
+物体 i の状態（`da_surface`）は、サイトの数 `sites = S_i/l0²`、残っている donor の数 `D_i` と acceptor の数 `A_i` です。割合を `p_i = D_i/sites`、`s_i = A_i/sites` と書き、`p_i + s_i <= 1` です。donor は符号つき電荷 `q_c`（電子なら `-e`）の担体を 1 個渡すことができ、acceptor は 1 個受け取ることができます。同じ種類のサイトは一辺 `l` のパッチ、つまり `n = (l/l0)²` 個のサイトにわたってそろっているとします。
+
+### 電荷移動
+
+新しく触れた面積 `dA` に対し、ホストはパッチ対の数 `N = floor(dA/l²)` を数え（`da_patch_count`）、端数は次に持ち越します。パッチ対はそれぞれ独立に、次のどれかになります。
 
 ```
-i-donor facing j-acceptor   with probability P+ = p_i s_j
-j-donor facing i-acceptor   with probability P- = p_j s_i
-no transfer                 otherwise
+i の donor が j の acceptor に向き合う   確率 P+ = p_i s_j
+j の donor が i の acceptor に向き合う   確率 P- = p_j s_i
+移動なし                                 それ以外
 ```
 
-and a transferring patch moves each of its n carriers with probability `alpha_ij` (i to j) or `alpha_ji`. With K+ and K- the multinomial counts of the two kinds of pairs,
+移動が起きるパッチでは、n 個の担体がそれぞれ確率 `alpha_ij`（i から j）または `alpha_ji` で移ります。2 種類のパッチ対の数（多項分布）を K+、K- とすると、
 
 ```
 n_ij ~ Binomial(n K+, alpha_ij),   n_ji ~ Binomial(n K-, alpha_ji)
@@ -39,47 +54,71 @@ D_i -= n_ij,  A_j -= n_ij,  D_j -= n_ji,  A_i -= n_ji
 dq_i = -q_c (n_ij - n_ji),  dq_j = -dq_i
 E[n_ij - n_ji]   = N n (alpha_ij P+ - alpha_ji P-)
 Var[n_ij - n_ji] = N { P+ [n alpha_ij (1-alpha_ij) + (n alpha_ij)²] + P- [n alpha_ji (1-alpha_ji) + (n alpha_ji)²]
-                       - n² (alpha_ij P+ - alpha_ji P-)² }.
+                       - n² (alpha_ij P+ - alpha_ji P-)² }
 ```
 
-For `n = 1` and `s = 1 - p` this is exactly the kernel of [mosaic.md](mosaic.md); for large n the standard deviation tends to `sqrt(N) n alpha sqrt(P+ + P-)`, the patch-dominated limit of Grosjean & Waitukaitis. `da_moments` returns these moments, `da_sample` draws `(n_ij, n_ji)` from four caller-supplied uniforms, `da_expected` returns the mean-field increment and `da_apply` updates both ledgers and returns `dq_i`. Transfers are capped by the donors and acceptors that remain, so counts never become negative and the charge of a body always equals `-q_c` times (donors lost minus acceptors lost).
+- `n = 1` かつ `s = 1 - p` のとき、[mosaic.md](mosaic.md) の核と完全に一致します。n が大きいと標準偏差は `sqrt(N) n alpha sqrt(P+ + P-)` に近づきます（Grosjean & Waitukaitis のパッチ支配の極限）。
+- `da_moments` はこのモーメントを返します。`da_sample` は呼び出し側が渡す 4 個の一様乱数から `(n_ij, n_ji)` を引きます。`da_expected` は平均場の増分を返します。`da_apply` は両方の台帳を更新して `dq_i` を返します。
+- 移動する数は、残っている donor と acceptor の数で上限を切ります。数が負になることはなく、物体の電荷は常に `-q_c ×（失った donor − 失った acceptor）` に等しくなります。
 
-Assumptions and consequences:
+### 仮定とその帰結
 
-- **Well mixed.** A contact samples each surface at its average fractions; where on the body the contact occurs is not tracked. Re-contacting the same spot is therefore treated as fresh surface.
-- **Used sites become inert**, as in the sliding model of Grosjean & Waitukaitis (their Eqs. 10–11). There is no regeneration.
-- **Same material, same state: zero mean.** Charge exchange is then purely stochastic.
-- **Size-dependent polarity needs unequal fractions.** A small body uses a larger share of its surface per contact. The relative loss rate of its donors is proportional to the partner's acceptor fraction and that of its acceptors to the partner's donor fraction. With `s > p` the small body runs out of donors first and becomes a net receiver (negative for electron carriers); with `s = p` both deplete alike and no polarity develops; with `s < p` the sign reverses. The surface-state reservoir ([reservoir.md](reservoir.md)) is the limit of abundant, undepleted acceptors. This has been checked only for one repeatedly colliding pair (tests, `example/donor_acceptor.f90`), not for a collision network.
-- **Area increment, not event.** Because the mean and the patch count are additive in `dA`, the host may apply the kernel whenever the contact area exceeds its previous maximum; the total over one contact depends on the maximum area and not on the time step. Sliding or rolling that brings new surface into contact is not included.
-- **Saturation comes from the field.** Without the two closures below, charge grows until the sites run out.
+- **よく混ざった表面。** 接触は各表面の平均の割合でサイトを引きます。物体のどこで触れたかは追いません。同じ場所でもう一度触れても、新しい表面として扱います。
+- **使ったサイトは不活性になる。** Grosjean & Waitukaitis の滑りのモデル（式 10–11）と同じで、回復はありません。
+- **同じ材料・同じ状態なら平均は 0。** その場合の電荷のやり取りは純粋に確率的です。
+- **粒径による極性には、割合の非対称が必要。** 小さい物体は 1 回の接触で表面のより大きな割合を使います。donor が減る相対的な速さは相手の acceptor の割合に、acceptor が減る速さは相手の donor の割合に比例します。
+  - `s > p`: 小さい物体の donor が先に尽き、受け取る側になる（担体が電子なら負）。
+  - `s = p`: 両方が同じように減り、極性は生じない。
+  - `s < p`: 符号が逆になる。
 
-Field dependence and discharge (paper Eqs. 12, 14–16). With `E_ij` the field at the contact along the normal from j to i, a repelling field `E_r` and a breakdown field `E_bd`:
+  表面準位型のリザーバー（[reservoir.md](reservoir.md)）は、acceptor が豊富で減らない極限に当たります。この傾向は、繰り返し衝突する 1 対の粒子（テストと `example/donor_acceptor.f90`）でだけ確かめており、多数の粒子の衝突網では確かめていません。
+- **イベントではなく面積の増分で適用する。** 平均もパッチの数も `dA` について加法的なので、ホストは接触面積が過去の最大を超えるたびに核を適用できます。1 回の接触の合計は最大面積で決まり、時間刻みによりません。滑りや転がりで新しい表面が触れる効果は含みません。
+- **飽和は電場から生じる。** 次の 2 つの仕組みがなければ、電荷はサイトが尽きるまで増え続けます。
+
+### 電場依存と放電（論文の式 12、14–16）
+
+`E_ij` を接点の電場の j から i への法線成分、`E_r` を反発電場、`E_bd` を絶縁破壊の電場とします。
 
 ```
-E_ij      = (Q_j/R_j² - Q_i/R_i²) / (4 pi eps0)             pair_contact_field (R_j <= 0: plane without charge)
-alpha_ij  = alpha [1 - sgn(q_c) E_ij/E_r]                   repelled_probabilities, clamped to [0, 1]
+E_ij      = (Q_j/R_j² - Q_i/R_i²) / (4 pi eps0)             pair_contact_field（R_j <= 0 は電荷のない平面）
+alpha_ij  = alpha [1 - sgn(q_c) E_ij/E_r]                   repelled_probabilities（[0, 1] に切る）
 alpha_ji  = alpha [1 + sgn(q_c) E_ij/E_r]
-if |E_ij| > E_bd:                                           breakdown_adjustment returns dq_i
-  upper       dq_i = 4 pi eps0 R_i² R_j² (E_ij -/+ E_bd) / (R_i² + R_j²)     field back to E_bd
-  lower       dq_i = (Q_j - Q_i)/2                                           equal charges
-  stochastic  upper + X (lower - upper),  X uniform in [0, 1)
+|E_ij| > E_bd のとき:                                       breakdown_adjustment が dq_i を返す
+  upper       dq_i = 4 pi eps0 R_i² R_j² (E_ij -/+ E_bd) / (R_i² + R_j²)     電場を E_bd に戻す
+  lower       dq_i = (Q_j - Q_i)/2                                           電荷を等分する
+  stochastic  upper + X (lower - upper),  X は [0, 1) の一様乱数
 ```
 
-Discharge does not change the donor and acceptor counts. For a plane, `upper` leaves the sphere with `4 pi eps0 R_i² E_bd` and `lower` with zero.
+放電では donor と acceptor の数は変わりません。相手が平面のとき、`upper` では球に `4 pi eps0 R_i² E_bd` が残り、`lower` では 0 になります。
 
-Differences from the paper:
+### 論文との違い
 
-- **Stochastic transfer is an addition.** The paper's macroscopic model is deterministic (`da_expected`); its randomness comes from discharge and from the mesoscopic model, which tracks individual patches on the sphere. `da_sample` draws from the surface-average fractions instead and does not track where a patch is.
-- **Pair field only.** `pair_contact_field` is the two-particle expression of the paper (Section 2.1). Its DEM uses the full local field at the contact, summed over neighbours; a host that has that field can pass it to `repelled_probabilities` directly.
-- **No active-area factor.** The paper divides the site consumption of wall particles by `f_A = 0.1`; here every body uses its whole surface (`f_A = 1`). A host can emulate it by initializing the wall with a tenth of the area.
-- **Clamped probabilities.** Eq. 12 leaves [0, 1] for strong fields; the result is clamped.
-- **Area bookkeeping is the host's.** The paper applies Eq. 11 to every increase of the Hertz area while two particles approach, with the area scaled by `(E'/E)^(2/5)` when the DEM stiffness `E'` is reduced. The kernel takes whatever new area the host supplies.
-- **Charge does not act on the motion here.** The paper's DEM includes Coulomb forces within a cutoff of five radii.
+- **確率的な移動は追加機能。** 論文の巨視的モデルは決定論的（`da_expected`）で、ばらつきは放電と mesoscopic モデルから生じます。mesoscopic モデルは球面上のパッチを個別に追いますが、`da_sample` は表面の平均の割合から引き、パッチの位置は追いません。
+- **電場は 2 物体の電荷だけ。** `pair_contact_field` は論文の 2 粒子の式（2.1 節）です。論文の DEM は接点での全電場（近傍粒子の和）を使います。その電場を持っているホストは、`repelled_probabilities` に直接渡せます。
+- **有効面積の係数がない。** 論文は壁の粒子のサイト消費を `f_A = 0.1` で割ります。ここではどの物体も表面全体を使います（`f_A = 1`）。壁を 10 分の 1 の面積で初期化すれば同じ効果になります。
+- **確率を切る。** 式 12 は電場が強いと [0, 1] を外れるので、結果を切っています。
+- **面積の数え方はホストが決める。** 論文は、2 粒子が近づく間に Hertz 面積が増えた分すべてに式 11 を適用し、DEM の剛性 `E'` を下げているときは面積に `(E'/E)^(2/5)` を掛けます。核は、ホストが渡した新しい面積をそのまま使います。
+- **電荷は運動に作用しない。** 論文の DEM は、半径の 5 倍の打ち切り距離までクーロン力を入れています。
 
-Paper parameters (their Table 2, nominal): `l0 = 4 nm`, `p_d0 = 0.3`, `p_a0 = 0.7`, `alpha = 0.2`, `E_r = 10 MV/m`, `E_bd = 1.5 MV/m` (0.56 MV/m fitted to the vacuum experiment), mesoscopic patch size `l = 450 nm`. They were chosen for zirconia–silica beads of 150 and 250 µm vibrated in vacuum, where the small beads charged positively. The paper states that the model targets strongly agitated systems; quasi-static beds would need polarization and non-uniform surface charge.
+### 論文のパラメータ
 
-`da_moments` and `da_expected` describe the uncapped process. When fewer donors or acceptors remain than one patch holds, the sampler's cap makes its mean smaller than `da_expected`; the patch picture itself has broken down there, and neither mode should be trusted near exhaustion. Likewise the site counts are meant to be large: a surface of a few sites is outside the model.
+論文 Table 2 の標準値です。
 
-`binomial_draw` inverts the exact CDF when the smaller-tail mean is below 30 and otherwise rounds a normal variate (`inverse_normal_cdf`, Acklam's approximation); it consumes one uniform and has bounded cost.
+| パラメータ | 値 |
+|---|---|
+| `l0` | 4 nm |
+| `p_d0` / `p_a0` | 0.3 / 0.7 |
+| `alpha` | 0.2 |
+| `E_r` | 10 MV/m |
+| `E_bd` | 1.5 MV/m（真空の実験への当てはめでは 0.56 MV/m） |
+| mesoscopic のパッチの大きさ `l` | 450 nm |
 
-Notation, sign convention and references: [models.md](../models.md).
+これらは、真空中で振動させた 150 µm と 250 µm のジルコニア–シリカのビーズに対して選ばれた値で、その実験では小さいビーズが正に帯電しました。論文は、このモデルが強く撹拌される系を対象とし、静止に近い層では分極と表面上の電荷の偏りが必要になると述べています。
+
+### 数値法と適用範囲
+
+- `da_moments` と `da_expected` は、上限で切る前の過程を表します。残っている donor や acceptor が 1 パッチ分より少ないと、抽選側の上限のために `da_sample` の平均は `da_expected` より小さくなります。そこではパッチの描像そのものが成り立たないので、枯渇の近くではどちらのモードも信頼できません。
+- サイトの数は大きいことを前提にしています。サイトが数個しかない表面はモデルの対象外です。
+- `binomial_draw` は、小さい側の期待値が 30 未満なら累積分布の逆変換を使い、それ以上なら正規乱数（`inverse_normal_cdf`、Acklam の近似）を丸めます。一様乱数を 1 個使い、計算量には上限があります。
+
+記法、符号の約束、参考文献は [models.md](../models.md) にあります。

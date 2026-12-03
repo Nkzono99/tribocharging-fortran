@@ -1,18 +1,22 @@
-# Contact geometry and charge bookkeeping
+# 接触面積と電荷の加算
 
-**Status: implemented.** Helpers shared by the models.
+**状態: 実装済み。** 各モデルが共通で使う補助です。
 
 ## API
 
-| Procedure | Purpose |
+| 手続き | 役割 |
 |---|---|
-| `sphere_area(radius)` | Surface area of a sphere |
-| `hertz_area(radius_i, radius_j, overlap)` | Hertz contact area from the overlap |
-| `hertz_area_force(radius_i, radius_j, force, reduced_modulus)` | Hertz contact area from the normal force |
-| `apply_pair(q_i, q_j, dq)` | Add `dq` to i and subtract it from j; call once per event |
+| `sphere_area(radius)` | 球の表面積 |
+| `hertz_area(radius_i, radius_j, overlap)` | 重なり量から求める Hertz 接触面積 |
+| `hertz_area_force(radius_i, radius_j, force, reduced_modulus)` | 法線力から求める Hertz 接触面積 |
+| `apply_pair(q_i, q_j, dq)` | i に `dq` を足し、j から引く。1 イベントにつき 1 回呼ぶ |
 
-## Model
+## モデル
 
-For nonadhesive spheres, R*=Ri Rj/(Ri+Rj), a²=R* delta, A=π a². For compressive normal Hertz force F, a³=3 F R*/(4 E*). If artificial contact softening is used, evaluate with physical stiffness/force or validate a correction; dynamic softening can change the force history itself, so force-based conversion is not necessarily exact. JKR adhesion and rigid clumps require host-provided physical effective contact area. Roughness can make true area substantially different from apparent Hertz/JKR area.
+付着のない球では、`R* = R_i R_j/(R_i + R_j)`、`a² = R* delta`、`A = π a²` です。圧縮の法線 Hertz 力 `F` に対しては `a³ = 3 F R*/(4 E*)` です。
 
-Notation, sign convention and references: [models.md](../models.md).
+- 計算のために接触を人工的に柔らかくしている場合は、物理的な剛性または力で面積を評価するか、補正を検証してください。動的な計算では、柔らかくすると力の履歴そのものが変わるので、力からの換算が厳密とは限りません。
+- JKR の付着や剛体クランプでは、物理的な有効接触面積をホストが与える必要があります。
+- 表面の粗さがあると、真実接触面積は見かけの Hertz/JKR の面積と大きく異なることがあります。
+
+記法、符号の約束、参考文献は [models.md](../models.md) にあります。

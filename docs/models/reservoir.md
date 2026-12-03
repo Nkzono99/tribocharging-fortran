@@ -1,28 +1,32 @@
-# Surface-state-inspired donor reservoir
+# 表面準位型の donor リザーバー
 
-**Status: in development.** A simplified mean-field version of the surface-state picture (Lacks, Duff & Kumar 2008): no acceptor capacity, no field dependence. Do not use it for quantitative prediction.
+**状態: 開発中。** 表面準位の描像（Lacks, Duff & Kumar 2008）の平均場の簡略版で、acceptor の容量と電場依存がありません。 定量的な予測には使えません。
 
 ## API
 
-| Procedure | Purpose |
+| 手続き | 役割 |
 |---|---|
-| `init_reservoir(area, donor_density)` | Reservoir of a body (`surface_reservoir`) |
-| `reservoir_transfer(i, j, area, probability_i, probability_j, dq)` | Exchange over a contact area; updates both reservoirs |
+| `init_reservoir(area, donor_density)` | 物体のリザーバー（`surface_reservoir`）を作る |
+| `reservoir_transfer(i, j, area, probability_i, probability_j, dq)` | 接触面積に応じた交換。両方のリザーバーを更新する |
 
-## Model
+## モデル
 
-Particle i has total surface area S_i and a transferable population H_i. On a new contact of effective area A, use `a = min(A, S_i, S_j)` and direction-specific transfer probabilities p_i and p_j:
+粒子 i は表面積 `S_i` と、移動できる電子の数 `H_i` を持ちます。有効面積 `A` の新しい接触では、`a = min(A, S_i, S_j)` と、向きごとの移動確率 `p_i`、`p_j` を使います。
 
 ```
 n_i = H_i * a / S_i * p_i
 n_j = H_j * a / S_j * p_j
 H_i <- H_i - n_i
 H_j <- H_j - n_j
-dq_i = e * (n_i - n_j).
+dq_i = e * (n_i - n_j)
 ```
 
-The same-material initial donor density may be identical; after contacts, surface-to-volume/contact-history differences can deplete reservoirs at different rates. For repeated contacts of a single small-large pair with equal contact area, the small sphere depletes more quickly per unit surface area and receives net electrons after the initial contact. This size trend is not guaranteed for arbitrary collision networks. This simplified mean-field version assumes well mixed donor sites, one-use donors, no finite acceptor capacity and no regeneration. It does not calculate electrostatic energy barriers; the host may provide field-dependent transfer probabilities in [0,1]. Unbounded repeated transfer without field suppression is not physically predictive. A rate model for persistent contacts, UV activation or charge injection into donor states would require separate assumptions.
+- 同じ材料なら初期の donor 密度は同じでも構いません。接触を重ねると、表面積と接触の履歴の違いによってリザーバーが減る速さに差が出ます。
+- 大小 1 対の粒子が同じ接触面積で接触を繰り返すと、小さい球のほうが単位表面積あたり速く減り、最初の接触の後は正味で電子を受け取ります。この粒径の傾向は、任意の衝突網で保証されるものではありません。
+- 仮定は、donor サイトがよく混ざっていること、donor は 1 回しか使えないこと、acceptor の容量に限りがないこと、回復がないことです。
+- 静電エネルギーの障壁は計算しません。ホストが電場に応じた移動確率（0〜1）を渡すことはできます。電場による抑制なしに移動を無制限に繰り返す計算には、物理的な予測力がありません。
+- 持続する接触の速度則、紫外線による活性化、donor 準位への電荷注入を扱うには、別の仮定が必要です。
 
-`example/bipolar.f90` is a controlled sequence of repeated contacts with synthetic parameters, not a DEM or a reproduction of JSC-1 experimental charge magnitudes. It verifies only the qualitative sign trend. Independent initial values of `donor_density` can represent material differences.
+`example/bipolar.f90` は、人工的なパラメータで接触を繰り返す制御された計算です。DEM ではなく、JSC-1 の実験の電荷量の再現でもありません。確かめているのは符号の定性的な傾向だけです。材料の違いは、`donor_density` の初期値を変えることで表せます。
 
-Notation, sign convention and references: [models.md](../models.md).
+記法、符号の約束、参考文献は [models.md](../models.md) にあります。
