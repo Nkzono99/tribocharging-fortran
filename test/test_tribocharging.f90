@@ -12,6 +12,8 @@ program test_tribocharging
   call zhang_two_particles()
   call model_interface()
   call mesoscopic()
+  call mesoscopic_seam()
+  call binomial_boundaries()
   r1=10e-6_dp; r2=40e-6_dp; a=1e-12_dp
   response=sphere_inverse_capacitance(r1)+sphere_inverse_capacitance(r2)
   q1=0.0_dp; q2=0.0_dp
@@ -101,6 +103,37 @@ contains
     state = modulo(16807_8*state, 2147483647_8)
     x = real(state,dp)/2147483647.0_dp
   end function
+
+  subroutine binomial_boundaries()
+    integer :: n, side
+    real(dp) :: p, trials, q, zero_mass, one_mass, boundary, u
+
+    do side = 1, 2
+      p = 0.1_dp
+      if (side == 2) p = 1.0_dp-p
+      q = min(p, 1.0_dp-p)
+      do n = 2, 32
+        trials = real(n, dp)
+        zero_mass = exp(trials*log(1.0_dp-q))
+        one_mass = zero_mass*((trials+1.0_dp)*(q/(1.0_dp-q))-q/(1.0_dp-q))
+        call check_draw(p, trials, zero_mass, 0.0_dp)
+        call check_draw(p, trials, nearest(zero_mass, -1.0_dp), 0.0_dp)
+        call check_draw(p, trials, nearest(zero_mass, 1.0_dp), 1.0_dp)
+        boundary = zero_mass+one_mass
+        u = nearest(boundary, -1.0_dp)
+        call check_draw(p, trials, u, merge(1.0_dp, 2.0_dp, u-zero_mass <= one_mass))
+        u = nearest(boundary, 1.0_dp)
+        call check_draw(p, trials, u, merge(1.0_dp, 2.0_dp, u-zero_mass <= one_mass))
+      end do
+    end do
+  end subroutine binomial_boundaries
+
+  subroutine check_draw(p, trials, u, smaller_tail)
+    real(dp), intent(in) :: p, trials, u, smaller_tail
+    real(dp) :: expected
+    expected = merge(trials-smaller_tail, smaller_tail, p > 0.5_dp)
+    call near(binomial_draw(trials, p, u), expected, 0.0_dp, 'draw agrees with exp/log at CDF boundary')
+  end subroutine check_draw
 
   subroutine binomial_moments(trials, p, tolerance, label)
     real(dp), intent(in) :: trials, p, tolerance
@@ -306,6 +339,34 @@ contains
     gained_a = sum(n_ele-a%remaining, mask=a%kind == patch_acceptor)
     call near(qi, -elementary_charge*(lost_a-gained_a), 1e-25_dp, 'mesoscopic charge equals the patch ledger')
   end subroutine
+
+  subroutine mesoscopic_seam()
+    type(da_model) :: model
+    type(meso_surface) :: a, b
+    real(dp) :: dq
+
+    model%site_length = 1.0_dp
+    model%patch_length = 1.0_dp
+    model%transfer_probability = 0.5_dp
+    a%n_z = 3
+    a%n_phi = 4
+    b%n_z = 3
+    b%n_phi = 5
+    allocate(a%kind(12), b%kind(15), source=patch_inert)
+    a%kind([4, 1, 8, 5]) = patch_donor
+    b%kind([4, 5, 9, 10]) = patch_acceptor
+    allocate(a%remaining(12), b%remaining(15), source=0.0_dp)
+    where (a%kind == patch_donor) a%remaining = 1.0_dp
+    where (b%kind == patch_acceptor) b%remaining = 1.0_dp
+    ! The rows of a wrap from column 4 to 1; those of b visit columns 4 and 5.
+    call meso_exchange(model, a, b, 4.0_dp, 0.0_dp, &
+      [0.0_dp, 0.05_dp, 0.0_dp, 0.9_dp, 0.1_dp, 0.8_dp, 0.8_dp, 0.1_dp], dq)
+    call near(dq, -2.0_dp*elementary_charge, 0.0_dp, 'seam contact transfers two carriers')
+    call require(all(abs(a%remaining([4, 1, 8, 5])-[1.0_dp, 0.0_dp, 0.0_dp, 1.0_dp]) <= 0), &
+      'seam contact keeps the donor draw order')
+    call require(all(abs(b%remaining([4, 5, 9, 10])-[1.0_dp, 0.0_dp, 0.0_dp, 1.0_dp]) <= 0), &
+      'seam contact keeps the acceptor draw order')
+  end subroutine mesoscopic_seam
 
   subroutine test_donor_acceptor()
     type(da_surface) :: small, large, a, b, wall
