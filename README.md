@@ -27,7 +27,7 @@ make example    # 同種・異粒径の反復衝突の CSV を出力（reservoir
 make            # build/libtribocharging.a と .mod
 ```
 
-Fortran Package Manager を使う場合（manifest を同梱、今回の環境では fpm 未実行）:
+Fortran Package Manager でもビルドとテストを実行できます。
 
 ```sh
 fpm test

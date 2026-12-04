@@ -106,10 +106,14 @@ contains
 
   subroutine binomial_boundaries()
     integer :: n, side
+    real(dp), volatile :: probability
     real(dp) :: p, trials, q, zero_mass, one_mass, boundary, u
 
     do side = 1, 2
-      p = 0.1_dp
+      ! Use the runtime log and exp, as in the sampler. Constant folding can
+      ! round the CDF differently at the adjacent representable uniforms.
+      probability = 0.1_dp
+      p = probability
       if (side == 2) p = 1.0_dp-p
       q = min(p, 1.0_dp-p)
       do n = 2, 32
