@@ -106,37 +106,39 @@ contains
 
   subroutine binomial_boundaries()
     integer :: n, side
-    real(dp), volatile :: probability
-    real(dp) :: p, trials, q, zero_mass, one_mass, boundary, u
+    real(dp) :: p, trials, q, zero_mass, one_mass, boundary, margin
 
     do side = 1, 2
-      ! Use the runtime log and exp, as in the sampler. Constant folding can
-      ! round the CDF differently at the adjacent representable uniforms.
-      probability = 0.1_dp
-      p = probability
+      p = 0.1_dp
       if (side == 2) p = 1.0_dp-p
       q = min(p, 1.0_dp-p)
       do n = 2, 32
         trials = real(n, dp)
         zero_mass = exp(trials*log(1.0_dp-q))
         one_mass = zero_mass*((trials+1.0_dp)*(q/(1.0_dp-q))-q/(1.0_dp-q))
-        call check_draw(p, trials, zero_mass, 0.0_dp)
-        call check_draw(p, trials, nearest(zero_mass, -1.0_dp), 0.0_dp)
-        call check_draw(p, trials, nearest(zero_mass, 1.0_dp), 1.0_dp)
+        ! Stay inside the sampler's fallback region while allowing for rounding
+        ! of exp/log and the recurrence on different compilers and libraries.
+        margin = 8*spacing(zero_mass)
+        call check_draw(p, trials, zero_mass-margin, 0.0_dp)
+        call check_draw(p, trials, zero_mass+margin, 1.0_dp)
         boundary = zero_mass+one_mass
-        u = nearest(boundary, -1.0_dp)
-        call check_draw(p, trials, u, merge(1.0_dp, 2.0_dp, u-zero_mass <= one_mass))
-        u = nearest(boundary, 1.0_dp)
-        call check_draw(p, trials, u, merge(1.0_dp, 2.0_dp, u-zero_mass <= one_mass))
+        margin = 8*spacing(boundary)
+        call check_draw(p, trials, boundary-margin, 1.0_dp)
+        call check_draw(p, trials, boundary+margin, 2.0_dp)
       end do
     end do
   end subroutine binomial_boundaries
 
   subroutine check_draw(p, trials, u, smaller_tail)
     real(dp), intent(in) :: p, trials, u, smaller_tail
-    real(dp) :: expected
+    real(dp) :: expected, actual
     expected = merge(trials-smaller_tail, smaller_tail, p > 0.5_dp)
-    call near(binomial_draw(trials, p, u), expected, 0.0_dp, 'draw agrees with exp/log at CDF boundary')
+    actual = binomial_draw(trials, p, u)
+    if (abs(actual-expected) > 0.0_dp) then
+      print '(a,f5.2,a,f4.0,a,es24.16,a,f4.0,a,f4.0)', &
+        'p=', p, ', trials=', trials, ', u=', u, ', draw=', actual, ', expected=', expected
+    end if
+    call near(actual, expected, 0.0_dp, 'draw agrees with exp/log near CDF boundary')
   end subroutine check_draw
 
   subroutine binomial_moments(trials, p, tolerance, label)
