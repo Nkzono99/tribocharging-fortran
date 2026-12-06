@@ -19,6 +19,10 @@ program test_tribocharging
   call mosaic_model_tests()
   call special_functions()
   call ssm_model_tests()
+  call discharge_tests()
+  call reservoir_mixture_tests()
+  call mosaic_grid_tests()
+  call ssm_area_tests()
   r1=10e-6_dp; r2=40e-6_dp; a=1e-12_dp
   response=sphere_inverse_capacitance(r1)+sphere_inverse_capacitance(r2)
   q1=0.0_dp; q2=0.0_dp
@@ -100,7 +104,8 @@ program test_tribocharging
   call near(moments%mean+moments%sigma,0.0_dp,1e-30_dp,'SSM zero sites')
   print *, 'PASS: charge conservation, saturation, Hertz geometry, reservoir depletion, size trend, ', &
     'mosaic statistics, SSM moments, donor-acceptor (macroscopic and mesoscopic), ', &
-    'condenser, Kok-Lacks reservoir, generalized mosaic and sliding, SSM sampling and depletion'
+    'condenser, Kok-Lacks reservoir and mixture, generalized mosaic, sliding and grid, ', &
+    'SSM sampling, depletion and areas, Paschen discharge limits'
 contains
   ! Park-Miller generator with 64-bit products (no signed overflow).
   function uniform(state) result(x)
@@ -758,6 +763,161 @@ contains
     call near(ssm_reference_skewness(0.0_dp, 1.0_dp, -1.0_dp, 1.0_dp), 0.0_dp, 0.0_dp, 'Eq. A4 symmetric')
     call near(ssm_reference_skewness(-2.0_dp, 1.0_dp, -5.0_dp, 5.0_dp), 1.0_dp*(1-0.6_dp)/(3.0_dp*0.7_dp), &
       1e-15_dp, 'Eq. A4')
+  end subroutine
+
+  ! Paschen breakdown field and the discharge limits.
+  subroutine discharge_tests()
+    real(dp), parameter :: pi_ = acos(-1.0_dp)
+    type(discharge_gas) :: g, vacuum
+    real(dp) :: p, k, pd_min, v_min, q, best, l, e
+    integer :: n
+    p = g%pressure*293.0_dp/g%temperature
+    k = log(1.0_dp/g%secondary_emission+1.0_dp)
+    ! Townsend form: minimum breakdown voltage (B/A) e ln(1+1/gamma) at pd = e ln(1+1/gamma)/A.
+    pd_min = exp(1.0_dp)*k/g%ionization_a
+    v_min = g%ionization_b/g%ionization_a*exp(1.0_dp)*k
+    call near(paschen_field(g, pd_min/p)*pd_min/p, v_min, 1e-9_dp*v_min, 'Paschen minimum voltage')
+    call require(paschen_field(g, 0.9_dp*pd_min/p)*0.9_dp*pd_min/p > v_min .and. &
+      paschen_field(g, 1.1_dp*pd_min/p)*1.1_dp*pd_min/p > v_min, 'Paschen minimum is a minimum')
+    call require(paschen_field(g, 0.3_dp*pd_min/p) >= huge(1.0_dp), 'no breakdown left of the asymptote')
+    ! Air at 1 atm against Matsuyama & Yamamoto (1994) Eq. 10 within 15 %.
+    do n = 1, 4
+      l = 10e-6_dp*2**(n-1)
+      e = 44.2e6_dp/log(0.364_dp*l*1e6_dp)
+      call near(paschen_field(g, l), e, 0.15_dp*e, 'Paschen field of air')
+    end do
+    vacuum%pressure = 0.0_dp
+    call near(paschen_field(vacuum, 1e-5_dp), huge(1.0_dp), 0.0_dp, 'vacuum field')
+    call near(paschen_charge_limit(vacuum, 1e-5_dp), huge(1.0_dp), 0.0_dp, 'vacuum limit')
+    call near(relaxation_charge_limit(vacuum, 1e-3_dp, 1e-5_dp, 2.0_dp), huge(1.0_dp), 0.0_dp, 'vacuum relaxation')
+    ! Kok & Lacks Eq. 18: the limit is the minimum of 4 pi eps0 E_br(L) (R+L)^2.
+    q = paschen_charge_limit(g, 5e-6_dp)
+    best = huge(1.0_dp)
+    do n = 0, 6000
+      l = 10.0_dp**(-7.0_dp+n*0.001_dp)
+      e = paschen_field(g, l)
+      if (e < huge(1.0_dp)) best = min(best, 4*pi_*eps0*e*(5e-6_dp+l)**2)
+    end do
+    call require(q <= best*(1+1e-9_dp) .and. q >= best*(1-1e-5_dp), 'Paschen charge limit is the minimum')
+    call require(paschen_charge_limit(g, 50e-6_dp)/sphere_area(50e-6_dp) < q/sphere_area(5e-6_dp), &
+      'larger grains break down at lower surface charge')
+    ! Matsuyama & Yamamoto Eq. 11.
+    call near(relaxation_charge_limit(g, 1.6e-3_dp, 10e-6_dp, 2.5_dp), &
+      4*pi_*eps0*(1.6e-3_dp)**2*paschen_field(g, 10e-6_dp)/2.5_dp, 1e-20_dp, 'Eq. 11')
+    call near(discharge_to_limit(5.0_dp, 3.0_dp), -2.0_dp, 0.0_dp, 'discharge positive')
+    call near(discharge_to_limit(-5.0_dp, 3.0_dp), 2.0_dp, 0.0_dp, 'discharge negative')
+    call near(discharge_to_limit(2.0_dp, 3.0_dp), 0.0_dp, 0.0_dp, 'below the limit')
+  end subroutine
+
+  ! Kok & Lacks Eqs. 13-16 for a binary mixture.
+  subroutine reservoir_mixture_tests()
+    real(dp), parameter :: pi_ = acos(-1.0_dp)
+    type(reservoir_model) :: m
+    real(dp) :: r(2), nd(2), v(2,2), q(2), q_late(2), delta, rate
+    r = [10e-6_dp, 40e-6_dp]
+    nd = [1e9_dp, 1e8_dp]
+    v = reshape([1.0_dp, 0.8_dp, 0.8_dp, 1.0_dp], [2,2])
+    q = reservoir_mixture_charge(m, r, nd, v, 1e16_dp, 10.0_dp)
+    call near(nd(1)*q(1)+nd(2)*q(2), 0.0_dp, 1e-9_dp*nd(1)*abs(q(1)), 'mixture conserves charge')
+    call require(q(1) < 0.0_dp .and. q(2) > 0.0_dp, 'small grains negative, large positive')
+    ! Early times: the rate of charge equals the collision-rate sum of Eq. 10.
+    delta = m%tunneling_distance
+    q = reservoir_mixture_charge(m, r, nd, v, 1e16_dp, 1e-6_dp)
+    rate = nd(2)*v(1,2)*pi_*(r(1)+r(2))**2*pi_*elementary_charge*1e16_dp*delta**2*(r(1)-r(2))/(r(1)+r(2))
+    call near(q(1)/1e-6_dp, rate, 1e-3_dp*abs(rate), 'early rate from Eq. 10')
+    ! Late times: every trapped electron has moved.
+    q_late = reservoir_mixture_charge(m, r, nd, v, 1e16_dp, 1e12_dp)
+    call near(nd(1)*q_late(1)+nd(2)*q_late(2), 0.0_dp, 1e-9_dp*nd(1)*abs(q_late(1)), 'late conservation')
+    call require(abs(q_late(1)) > abs(q(1)), 'charge grows')
+    call cube_tests()
+  end subroutine
+
+  ! Kok & Lacks Appendix: cubes against a plane.
+  subroutine cube_tests()
+    real(dp), parameter :: pi_ = acos(-1.0_dp), d = 1e-9_dp, hs = 1e-5_dp, rho = 1e16_dp
+    type(reservoir_model) :: m
+    type(surface_reservoir) :: small, large
+    real(dp) :: as, al, g, dq, total, h, lo
+    integer :: n
+    integer, parameter :: k = 20000
+    g = 0.3_dp
+    call cube_tunneling_areas(hs, d, g, as, al)
+    ! Eq. A3: the large body gains e rho delta^2/(sin cos) [pi/2 (sin + cos) - 1].
+    call near(rho*(al-as), rho*d**2/(sin(g)*cos(g))*(0.5_dp*pi_*(sin(g)+cos(g))-1), 1e-6_dp*rho*(al-as), 'Eq. A3')
+    call cube_tunneling_areas(hs, d, 1e-5_dp, as, al)
+    call near(as+al, 0.0_dp, 0.0_dp, 'grazing angle neglected')
+    small = init_reservoir(24*hs**2, rho); large = init_reservoir(1.0_dp, rho)
+    call reservoir_cube_exchange(m, small, large, hs, g, 0.0_dp, dq)
+    call near(dq, -elementary_charge*rho*d**2/(sin(g)*cos(g))*(0.5_dp*pi_*(sin(g)+cos(g))-1), &
+      1e-6_dp*abs(dq), 'cube exchange: the small cube charges negatively')
+    ! Eq. A4: the midpoint average of Eq. A3 over the angle.
+    lo = asin(d/hs); h = (pi_/4-lo)/k; total = 0.0_dp
+    do n = 1, k
+      g = lo+(n-0.5_dp)*h
+      total = total+h*(0.5_dp*pi_*(sin(g)+cos(g))-1)/(sin(g)*cos(g))
+    end do
+    total = 4/pi_*elementary_charge*rho*d**2*total
+    call near(cube_mean_transfer(m, hs, rho), total, 0.01_dp*total, 'Eq. A4')
+  end subroutine
+
+  ! Surface-resolved sliding (Grosjean & Waitukaitis Section III).
+  subroutine mosaic_grid_tests()
+    real(dp), parameter :: l0 = 1e-9_dp
+    type(mosaic_model) :: m
+    type(mosaic_grid) :: slider, track, a
+    type(mosaic_surface) :: f, f0
+    real(dp), allocatable :: u(:), w(:)
+    real(dp) :: dq, total, expected_p, expected_s
+    integer(8) :: rng
+    integer :: n, k, steps
+    integer, parameter :: ny = 4000
+    m%site_length = l0; m%patch_length = 4*l0; m%transfer_probability = 0.1_dp
+    rng = 3_8
+    allocate(u(mosaic_grid_patches(m, 40, 40)))
+    call near(real(size(u), dp), 100.0_dp, 0.0_dp, 'patch count')
+    do n = 1, size(u); u(n) = uniform(rng); end do
+    call mosaic_grid_init(a, m, 40, 40, mosaic_surface(0.3_dp, 0.5_dp), u)
+    call require(all(a%kind(1:4,1:4) == a%kind(1,1)) .and. all(a%kind(37:40,37:40) == a%kind(40,40)), &
+      'patches are blocks')
+    ! Thin slider (one site along x) on a fresh track: Eqs. 10-11 in expectation.
+    m%patch_length = l0
+    steps = 20
+    deallocate(u); allocate(u(mosaic_grid_patches(m, 1, ny)), w(mosaic_grid_patches(m, steps, ny)))
+    do n = 1, size(u); u(n) = uniform(rng); end do
+    do n = 1, size(w); w(n) = uniform(rng); end do
+    call mosaic_grid_init(slider, m, 1, ny, mosaic_surface(0.45_dp, 0.55_dp), u)
+    call mosaic_grid_init(track, m, steps, ny, mosaic_surface(0.25_dp, 0.75_dp), w)
+    f0 = mosaic_grid_fractions(slider)
+    total = 0.0_dp
+    deallocate(u); allocate(u(ny))
+    do k = 0, steps-1
+      do n = 1, ny; u(n) = uniform(rng); end do
+      call mosaic_grid_contact(m, slider, track, k, 0.0_dp, u, dq)
+      total = total+dq
+    end do
+    f = mosaic_grid_fractions(slider)
+    expected_p = f0%donors*(1-0.1_dp*0.75_dp)**steps
+    expected_s = f0%acceptors*(1-0.1_dp*0.25_dp)**steps
+    call near(f%donors, expected_p, 0.02_dp, 'grid slider donors follow Eq. 10')
+    call near(f%acceptors, expected_s, 0.03_dp, 'grid slider acceptors follow Eq. 11')
+    call near(total, elementary_charge*ny*((f0%donors-f%donors)-(f0%acceptors-f%acceptors)), &
+      1e-6_dp*elementary_charge, 'grid charge equals used sites')
+    ! Offsets beyond the track face nothing.
+    call mosaic_grid_contact(m, slider, track, steps, 0.0_dp, u, dq)
+    call near(dq, 0.0_dp, 0.0_dp, 'no facing track')
+  end subroutine
+
+  ! SSM contact-area fractions (Eq. 29) and contact factor.
+  subroutine ssm_area_tests()
+    real(dp), parameter :: pi_ = acos(-1.0_dp), rho = 1190.0_dp, chi = (1-0.35_dp**2)/3e9_dp
+    real(dp) :: aw, f
+    ! Eq. 29a against Eq. 15 with k_e = 1, chi_w = 0, divided by 4 pi r^2.
+    aw = pi_*(1e-4_dp)**2*(5.0_dp/8*pi_*rho*2*3.0_dp**2*chi)**0.4_dp
+    call near(ssm_wall_area_fraction(rho, 3.0_dp, chi, 1.0_dp), aw/sphere_area(1e-4_dp), 1e-12_dp, 'Eq. 29a')
+    ! A particle against a much larger one sees nearly a wall.
+    f = ssm_pair_area_fraction(1e-4_dp, 1e2_dp, rho, 3.0_dp, chi)
+    call near(f, ssm_wall_area_fraction(rho, 3.0_dp, chi, 1.0_dp), 1e-5_dp*f, 'Eq. 29b wall limit')
+    call near(ssm_contact_factor(1e-4_dp, aw, 1.0_dp), 4e-4_dp*sqrt(pi_/aw), 1e-9_dp, 'beta_c')
   end subroutine
 
   subroutine require(condition,message)

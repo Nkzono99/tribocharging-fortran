@@ -15,6 +15,9 @@
 | `mosaic_reversal_distance(model, slider, track)` | 平均の帯電の向きが反転する滑り距離（式 12）。なければ -1 |
 | `mosaic_donor_difference(model, area, mean)` | 測った平均から `p_i - p_j` を求める（式 9） |
 | `mosaic_patch_length(model, area, sigma, i, j)` | 測った標準偏差からパッチの大きさ `l` を求める（式 8） |
+| `mosaic_grid`、`mosaic_grid_init`、`mosaic_grid_patches` | サイトを分解した表面（滑りの数値実験用）。パッチは `k × k` サイトの区画（`k = round(l/l0)`） |
+| `mosaic_grid_contact(model, slider, track, offset, field, uniforms, dq)` | ずれ `offset` サイトでの 1 回の接触。向かい合うサイトの対ごとに一様乱数を 1 個使う |
+| `mosaic_grid_fractions(grid)` | 分解した表面の今の donor と acceptor の割合 |
 | `mosaic_regime_ratio` | 式 7 の閾値 `|mu|/sigma ≈ 0.8769`。これより大きいと平均が支配的 |
 | `mosaic_statistics`、`mosaic_exact`、`sample_mosaic` | `l = l0`、`s = 1 - p` の低水準の核（下の「低水準の核」） |
 
@@ -60,6 +63,12 @@ d* = l0 ln(p_A / s_A) / (alpha (s_B - p_B))      (式 12、s_B = 1 - p_B なら�
 
 を過ぎると、平均の帯電の向きが反転します（`mosaic_reversal_distance`）。
 
+### 表面を分解した滑り（3 節の数値実験）
+
+幅の広い slider では、track の使われたサイトが残り、slider の中の場所によって割合が変わるので、式 10–11 は成り立ちません（論文の Fig. 5）。`mosaic_grid` は論文の数値実験と同じく、表面をサイトごとに分解します。slider のサイト `(x, y)` はずれ `offset` で track のサイト `(x + offset, y)` に向き合い（x が滑りの向き）、donor が acceptor に向き合うと確率 `alpha` で担体が移って、両方のサイトが使用済み（`patch_inert`）になります。ずれを 1 サイトずつ進めて `mosaic_grid_contact` を呼ぶと、滑り距離 `d = offset l0` の電荷の履歴が得られます。
+
+論文は粗い乱数の格子を補間して閾値で切り、相関長 `l` の特徴を作っていますが、ここでは `k × k` サイトの区画を 1 つのパッチにしています（mesoscopic モデルと同じ）。幅 1 サイトの slider では、式 10–11 の割合（離散の形 `p (1 - alpha s_B)^n`）と統計的に一致することをテストで確かめています。
+
 ### パラメータの逆算（式 8–9）
 
 同じ組の接触を繰り返して測った `dq_i` の平均と標準偏差から、`mosaic_donor_difference` は `p_i - p_j` を、`mosaic_patch_length` はパッチの大きさ `l` を求めます。分散は `l²` について線形なので、論文の近似式ではなく上の厳密な分散を解いています。
@@ -71,7 +80,7 @@ d* = l0 ln(p_A / s_A) / (alpha (s_B - p_B))      (式 12、s_B = 1 - p_B なら�
 ## 仮定と適用範囲
 
 - パッチの対は互いに独立とします。接触面の中のパッチの空間的な並び（相関関数の形）は扱いません。パッチの位置まで追うのは [donor–acceptor の mesoscopic モデル](donor_acceptor.md) です。
-- 滑りの式は、幅が 1 サイトの slider の極限です。幅が広い slider では、track の使われたサイトが残るために枯渇が遅れ、slider の中の場所によって割合が変わります（論文の Fig. 5）。それには表面を分解した計算が必要です。
+- `mosaic_slide` の式は、幅が 1 サイトの slider の極限です。幅の広い slider には `mosaic_grid` を使います。計算量はサイト数に比例します。
 - `l0`、`l`、`alpha`、`p` は直接は測れない量です。論文は溶融シリカの実験に `alpha = 0.1`、`p = 0.5`、`l0 = 1 nm` を仮定して `l/l0 ≈ 73`、`|p_A - p_B| ≈ 0.003` を得ています。月面の物質の値ではありません。
 
 記法、符号の約束、参考文献は [models.md](../models.md) にあります。
