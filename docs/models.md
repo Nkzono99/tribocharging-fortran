@@ -5,13 +5,31 @@
 | モデル | 状態 |
 |---|---|
 | [巨視的 donor–acceptor（Zhang, Ozel & Hartzell 2024）](models/donor_acceptor.md) | 実装済み |
-| [condenser 型の接触則](models/condenser.md) | 開発中 |
-| [表面準位型の donor リザーバー](models/reservoir.md) | 開発中 |
-| [独立な donor–acceptor パッチ対（mosaic）](models/mosaic.md) | 開発中 |
-| [確率的スケーリングモデル（SSM）のモーメント](models/ssm.md) | 開発中 |
-| [接触面積と電荷の加算](models/contact_geometry.md) | 実装済み（補助） |
+| [condenser モデル（Harper; Matsusaka & Masuda）](models/condenser.md) | 実装済み |
+| [捕獲された高エネルギー電子のリザーバー（Kok & Lacks 2009）](models/reservoir.md) | 実装済み |
+| [一般化した mosaic モデル（Grosjean & Waitukaitis 2023）](models/mosaic.md) | 実装済み |
+| [確率的スケーリングモデル（SSM, Grosshans et al. 2026）](models/ssm.md) | 実装済み |
+| [接触面積、接点の電場、電荷の加算](models/contact_geometry.md) | 実装済み（補助） |
 
-「開発中」は簡略版または部分実装で、仮説を比べるための核です。モデルは互いに代替であり、増分を足し合わせて使うものではありません。
+「実装済み」は論文の式どおりに実装し、テストで式と保存則を確かめたという意味です。どのモデルも月面の物質と真空の条件では校正していないので、定量的な予測には校正が要ります。モデルは互いに代替であり、増分を足し合わせて使うものではありません。
+
+## 共通の呼び方
+
+どのモデルにも、係数をまとめた `*_model` 型と、1 回の接触を処理する `*_exchange` があります。`*_exchange` は物体 i の電荷の増分 `dq` を返すので、ホストは `apply_pair(q_i, q_j, dq)` で両方に加えます。
+
+| モデル | 係数 | 物体の状態 | 1 回の接触 | 接触の入力 | 一様乱数 |
+|---|---|---|---|---|---|
+| donor–acceptor | `da_model` | `da_surface` | `da_exchange(model, i, j, area, field, dq, used_area, uniforms)` | 新しく触れた面積 | 確率的なら `da_uniform_count` |
+| mesoscopic | `da_model` | `meso_surface` | `meso_exchange(model, i, j, area, field, uniforms, dq)` | 接触面積 | `meso_uniform_count(model, area)` |
+| condenser | `condenser_model` | なし（電荷だけ） | `condenser_exchange(model, area, potential, response, dq)` | 接触面積、電位差、応答 | なし |
+| reservoir | `reservoir_model` | `surface_reservoir` | `reservoir_exchange(model, i, j, radius_i, radius_j, field, dq, uniforms)` | 半径 | 確率的なら `reservoir_uniform_count` |
+| mosaic | `mosaic_model` | `mosaic_surface`（割合） | `mosaic_exchange(model, i, j, area, field, dq, uniforms)` | 接触面積 | `mosaic_uniform_count` |
+| SSM | `ssm_model` | `ssm_surface` | `ssm_pair_exchange(...)`、`ssm_wall_exchange(...)` | 面積比 `A/A0` と `A/(4 pi r²)` | `ssm_pair_uniform_count`（壁は 1） |
+
+- `field` は接点の電場の j から i への法線成分（V/m）です。2 物体だけなら `pair_contact_field`、接地した壁なら `grounded_wall_field`、近傍まで含めるなら `point_charge_field` の和を使います。
+- 放電は `da_discharge`、`condenser_discharge`、または `breakdown_adjustment` で、交換の後に別に呼びます。
+- 乱数はホストが [0, 1) の一様乱数として渡します。核は乱数の状態を持ちません。
+- 型の成分の既定値は、型名だけで宣言した変数に入ります。成分を一部だけ指定する構造体構成子（`da_model(site_length=...)`）は、nvfortran 23.9 ではコンパイルできないので、成分ごとに代入してください。
 
 ## 記法
 
@@ -29,4 +47,7 @@
 - Grosshans & Jantač (2023), *Recent progress in CFD modeling of powder flow charging during pneumatic conveying*. https://doi.org/10.1016/j.cej.2022.140918
 - Grosjean & Waitukaitis (2023), *Asymmetries in triboelectric charging: Generalizing mosaic models to different-material samples and sliding contacts*. https://doi.org/10.1103/PhysRevMaterials.7.065601
 - Zhang, Y., Ozel, A. & Hartzell, C. M. (2024), *A macroscopic donor–acceptor-based discrete element model for contact electrification of insulating granular materials*. https://doi.org/10.1016/j.powtec.2023.119029
-- Grosshans et al. (2026), *Unifying Same- and Different-Material Particle Charging through Stochastic Scaling*. https://doi.org/10.1103/k45s-g74h 。式は次の版で確認: https://arxiv.org/html/2505.23775v2
+- Grosshans et al. (2026), *Unifying Same- and Different-Material Particle Charging through Stochastic Scaling*. https://doi.org/10.1103/k45s-g74h 。式は次の版で確認: https://arxiv.org/abs/2505.23775v3
+- Kok, J. F. & Lacks, D. J. (2009), *Electrification of granular systems of identical insulators*, Phys. Rev. E 79, 051304. https://doi.org/10.1103/PhysRevE.79.051304 （arXiv:0902.3411 で確認）
+- Zhao et al. (2023), *Electrostatics of granules and granular flows: A review*, Advanced Powder Technology 34, 103895. condenser モデル（3.1 節）と繰り返し衝突のモデル（3.3 節）の総説。
+- Matsusaka, S. & Masuda, H. (2003), *Electrostatics of particles*, Advanced Powder Technology 14, 143–166. （本文は未確認。Zhao et al. 2023 の引用による）

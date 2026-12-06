@@ -1,5 +1,5 @@
 name = "tribocharging"
-version = "0.2.0"
+version = "0.3.0"
 license = "MPL-2.0"
 description = "Independent SI-unit contact electrification kernels for particle simulators"
 [build]
@@ -20,3 +20,7 @@ main = "bipolar.f90"
 name = "donor_acceptor"
 source-dir = "example"
 main = "donor_acceptor.f90"
+[[example]]
+name = "models"
+source-dir = "example"
+main = "models.f90"

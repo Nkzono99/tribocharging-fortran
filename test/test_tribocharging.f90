@@ -14,6 +14,11 @@ program test_tribocharging
   call mesoscopic()
   call mesoscopic_seam()
   call binomial_boundaries()
+  call condenser_model_tests()
+  call reservoir_model_tests()
+  call mosaic_model_tests()
+  call special_functions()
+  call ssm_model_tests()
   r1=10e-6_dp; r2=40e-6_dp; a=1e-12_dp
   response=sphere_inverse_capacitance(r1)+sphere_inverse_capacitance(r2)
   q1=0.0_dp; q2=0.0_dp
@@ -94,7 +99,8 @@ program test_tribocharging
   moments=ssm_particle_moments(ref,0.0_dp)
   call near(moments%mean+moments%sigma,0.0_dp,1e-30_dp,'SSM zero sites')
   print *, 'PASS: charge conservation, saturation, Hertz geometry, reservoir depletion, size trend, ', &
-    'mosaic statistics, SSM moments, donor-acceptor (macroscopic and mesoscopic)'
+    'mosaic statistics, SSM moments, donor-acceptor (macroscopic and mesoscopic), ', &
+    'condenser, Kok-Lacks reservoir, generalized mosaic and sliding, SSM sampling and depletion'
 contains
   ! Park-Miller generator with 64-bit products (no signed overflow).
   function uniform(state) result(x)
@@ -475,6 +481,283 @@ contains
     call da_apply(a, wall, t, -elementary_charge, dq)
     call near(dq, 100*elementary_charge, 1e-30_dp, 'losing electrons charges positively')
     call near(a%donors, 0.0_dp, 0.0_dp, 'donors exhausted')
+  end subroutine
+
+  ! Condenser model: exchange, closed form of repeated contacts, saturation.
+  subroutine condenser_model_tests()
+    real(dp), parameter :: ri = 10e-6_dp, rj = 40e-6_dp, area = 1e-12_dp
+    type(condenser_model) :: m
+    real(dp) :: g, qi, qj, dq, n0, qs, q
+    integer :: n
+    m%gap = 4e-10_dp; m%efficiency = 0.5_dp; m%contact_potential = 2.0_dp
+    call near(condenser_capacitance(m, area), 0.5_dp*eps0*area/4e-10_dp, 1e-30_dp, 'contact capacitance')
+    g = sphere_pair_response(ri, rj)
+    call near(g, sphere_inverse_capacitance(ri)+sphere_inverse_capacitance(rj), 1e-6_dp*g, 'pair response')
+    qi = 0.0_dp; qj = 0.0_dp
+    do n = 1, 50
+      call condenser_exchange(m, area, sphere_pair_potential(qi, ri, qj, rj), g, dq)
+      call apply_pair(qi, qj, dq)
+    end do
+    q = condenser_repeated(m, area, g, 0.0_dp, 50.0_dp)
+    call near(qi, q, 1e-9_dp*abs(q), 'repeated contacts follow the closed form')
+    qs = condenser_saturation(m, g)
+    call near(qs*g, 2.0_dp, 1e-12_dp, 'saturation where V_el = V_c')
+    n0 = condenser_relaxation_number(m, area, g)
+    q = condenser_repeated(m, area, g, 0.0_dp, n0)
+    call near((q-qs)/(0.0_dp-qs), exp(-1.0_dp), 1e-12_dp, 'relaxation number is one e-fold')
+    q = condenser_repeated(m, area, g, 3*qs, 1e6_dp)
+    call near(q, qs, 1e-9_dp*abs(qs), 'overcharged particle relaxes to saturation')
+    ! Grounded wall: V_j = 0, response 1/C_i.
+    call near(sphere_pair_potential(1e-15_dp, ri, 5e-15_dp, 0.0_dp), 1e-15_dp*sphere_inverse_capacitance(ri), &
+      1e-9_dp, 'wall potential')
+    call near(sphere_pair_response(ri, 0.0_dp), sphere_inverse_capacitance(ri), 1.0_dp, 'wall response')
+    call condenser_exchange(m, -1.0_dp, 0.0_dp, g, dq)
+    call near(dq, 0.0_dp, 0.0_dp, 'condenser no area')
+    call near(condenser_discharge(m, 1e-12_dp, ri, 0.0_dp, rj, 1e9_dp, 0.0_dp), 0.0_dp, 0.0_dp, &
+      'condenser discharge disabled by default')
+    m%breakdown_field = 1e6_dp
+    call near(condenser_discharge(m, 0.0_dp, ri, 0.0_dp, rj, 3e6_dp, 0.0_dp), &
+      breakdown_adjustment(0.0_dp, ri, 0.0_dp, rj, 1e6_dp, breakdown_upper, 0.0_dp, 3e6_dp), 1e-30_dp, &
+      'condenser discharge equals breakdown_adjustment')
+  end subroutine
+
+  ! Kok & Lacks (2009): geometric transfer (Eq. 10), tunneling distance (Eqs. 2, 4, 5).
+  subroutine reservoir_model_tests()
+    real(dp), parameter :: ri = 10e-6_dp, rj = 40e-6_dp, rho = 1e16_dp, pi_ = acos(-1.0_dp)
+    real(dp), parameter :: hbar = 1.054571817e-34_dp, me = 9.1093837015e-31_dp
+    type(reservoir_model) :: m, mb
+    type(surface_reservoir) :: a, b, c, d
+    real(dp) :: dq, dq_swap, delta, d0, c0, eta, expected, total, u(reservoir_uniform_count)
+    integer(8) :: rng
+    integer :: n
+    m%tunneling_distance = 1e-9_dp
+    delta = m%tunneling_distance
+    a = init_reservoir(sphere_area(ri), rho); b = init_reservoir(sphere_area(rj), rho)
+    c = b; d = a
+    call reservoir_exchange(m, a, b, ri, rj, 0.0_dp, dq)
+    expected = pi_*elementary_charge*rho*delta**2*(ri-rj)/(ri+rj)
+    call near(dq, expected, 1e-9_dp*abs(expected), 'Kok-Lacks Eq. 10')
+    call require(dq < 0.0_dp, 'smaller particle charges negatively in one collision')
+    call near(sphere_area(ri)*rho-a%donors, pi_*rho*ri*delta*(2*rj+delta)/(ri+rj), 1e-6_dp, 'Kok-Lacks Eq. 9')
+    call reservoir_exchange(m, c, d, rj, ri, 0.0_dp, dq_swap)
+    call near(dq+dq_swap, 0.0_dp, 1e-30_dp, 'reservoir_exchange orientation')
+    call near(tunneling_area(ri, 0.0_dp, delta), 2*pi_*ri*delta, 1e-30_dp, 'plane partner area')
+    call near(tunneling_area(0.0_dp, ri, delta), pi_*delta*(2*ri+delta), 1e-30_dp, 'plane own area')
+    call near(tunneling_area(ri, rj, 1.0_dp), sphere_area(ri), 0.0_dp, 'area limited to the sphere')
+    ! Tunneling distance without field (Eq. 2): about 0.8 nm for 4.5 eV.
+    mb%barrier_energy = 4.5_dp*elementary_charge
+    eta = 1.12_dp/pi_**2*(2+pi_)
+    c0 = hbar/sqrt(8*me)*log(hbar*1e-9_dp/(eta*me*1e-20_dp))
+    d0 = reservoir_tunneling_distance(mb, 0.0_dp)
+    call near(d0, c0/sqrt(mb%barrier_energy), 1e-12_dp*d0, 'Eq. 2 without field')
+    call require(d0 > 0.5e-9_dp .and. d0 < 1.0e-9_dp, 'Eq. 2 of the order of a nanometre')
+    ! A positive E.n_ij means i is negative: electrons leave i more easily.
+    delta = reservoir_tunneling_distance(mb, 1e9_dp)
+    call require(delta > d0 .and. reservoir_tunneling_distance(mb, -1e9_dp) < d0, 'field lowers the barrier')
+    call near(delta*sqrt(mb%barrier_energy-elementary_charge*1e9_dp*delta), c0, 1e-9_dp*c0, 'Eqs. 2, 4, 5 solved')
+    call near(reservoir_tunneling_distance(mb, 1e13_dp), huge(1.0_dp), 0.0_dp, 'barrier removed by the field')
+    a = init_reservoir(sphere_area(ri), rho); b = init_reservoir(sphere_area(rj), rho)
+    call reservoir_exchange(mb, a, b, ri, rj, 1e13_dp, dq)
+    call near(a%donors, 0.0_dp, 0.0_dp, 'all carriers leave without a barrier')
+    ! Semi-empirical C_E scales the distance used for the area only.
+    mb%distance_factor = 2.0_dp
+    a = init_reservoir(sphere_area(ri), rho); b = a
+    call reservoir_exchange(mb, a, b, ri, ri, 0.0_dp, dq)
+    call near(sphere_area(ri)*rho-a%donors, rho*tunneling_area(ri, ri, 2*d0), 1e-6_dp, 'C_E scales delta')
+    ! Stochastic draws: integer carriers with the deterministic mean.
+    m%stochastic = .true.
+    rng = 7_8; total = 0.0_dp
+    do n = 1, 4000
+      a = init_reservoir(sphere_area(ri), 1e14_dp); b = init_reservoir(sphere_area(rj), 1e14_dp)
+      a%donors = anint(a%donors); b%donors = anint(b%donors)
+      u = [uniform(rng), uniform(rng)]
+      call reservoir_exchange(m, a, b, ri, rj, 0.0_dp, dq, u)
+      call require(abs(dq/elementary_charge-anint(dq/elementary_charge)) < 1e-6_dp, 'integer carriers')
+      total = total+dq
+    end do
+    expected = pi_*elementary_charge*1e14_dp*1e-18_dp*(ri-rj)/(ri+rj)
+    call near(total/4000, expected, 0.05_dp*abs(expected)+0.2_dp*elementary_charge, 'stochastic reservoir mean')
+  end subroutine
+
+  ! Grosjean & Waitukaitis (2023): patch moments, exact draw, sliding, inversion.
+  subroutine mosaic_model_tests()
+    real(dp), parameter :: l0 = 1e-9_dp
+    type(mosaic_model) :: m
+    type(mosaic_surface) :: i, j, slider, track
+    type(charge_statistics) :: stats, ref
+    real(dp) :: area, dq, total, square, u(mosaic_uniform_count), d, x, p_new, s_new, step
+    integer(8) :: rng
+    integer :: n
+    m%site_length = l0; m%patch_length = l0; m%transfer_probability = 0.3_dp
+    i = mosaic_surface(0.6_dp, 0.4_dp); j = mosaic_surface(0.3_dp, 0.7_dp)
+    stats = mosaic_moments(m, i, j, 1000*l0**2, 0.0_dp)
+    ref = mosaic_statistics(1000, 0.6_dp, 0.3_dp, 0.3_dp)
+    call near(stats%mean, ref%mean, 1e-9_dp*abs(ref%mean), 'mosaic_moments reduces to mosaic_statistics')
+    call near(stats%sigma, ref%sigma, 1e-9_dp*ref%sigma, 'mosaic_moments sigma for l = l0')
+    call near(stats%upper-stats%lower, ref%upper-ref%lower, 1e-9_dp*ref%upper, 'mosaic_moments support')
+    ! Patches of n = 25 sites: draws reproduce the moments.
+    m%patch_length = 5*l0
+    area = 400*(5*l0)**2
+    stats = mosaic_moments(m, i, j, area, 0.0_dp)
+    rng = 11_8; total = 0.0_dp; square = 0.0_dp
+    do n = 1, 40000
+      u = [uniform(rng), uniform(rng), uniform(rng), uniform(rng)]
+      call mosaic_exchange(m, i, j, area, 0.0_dp, dq, u)
+      call require(dq >= stats%lower .and. dq <= stats%upper, 'mosaic draw support')
+      total = total+dq; square = square+dq**2
+    end do
+    total = total/40000
+    call near(total, stats%mean, 0.02_dp*abs(stats%mean), 'mosaic draw mean')
+    call near(sqrt(square/40000-total**2), stats%sigma, 0.03_dp*stats%sigma, 'mosaic draw sigma')
+    ! Inversion of Eqs. 8-9 on two-state surfaces.
+    call near(mosaic_donor_difference(m, area, stats%mean), i%donors-j%donors, 1e-9_dp, 'Eq. 9 inverted')
+    call near(mosaic_patch_length(m, area, stats%sigma, i, j), 5*l0, 1e-6_dp*l0, 'Eq. 8 inverted')
+    ! Folded normal (Eq. 6).
+    call near(mosaic_mean_magnitude(charge_statistics(0.0_dp, 2.0_dp, -9.0_dp, 9.0_dp)), 2*sqrt(2/acos(-1.0_dp)), &
+      1e-12_dp, 'Eq. 6 same material')
+    call near(mosaic_mean_magnitude(charge_statistics(-50.0_dp, 1.0_dp, -99.0_dp, 9.0_dp)), 50.0_dp, 1e-9_dp, &
+      'Eq. 6 different material')
+    ! Same material and two-state surfaces: zero mean.
+    stats = mosaic_moments(m, i, i, area, 0.0_dp)
+    call near(stats%mean, 0.0_dp, 1e-30_dp, 'same material zero mean')
+    ! Sliding (Eqs. 10-12): steps compose, mean charge follows the fractions.
+    m%patch_length = l0
+    slider = mosaic_surface(0.45_dp, 0.55_dp); track = mosaic_surface(0.25_dp, 0.75_dp)
+    d = 20*l0; step = d/10; total = 0.0_dp
+    do n = 1, 10
+      call mosaic_slide(m, slider, track, 50*l0**2, step, 0.0_dp, dq)
+      total = total+dq
+    end do
+    x = d/l0
+    p_new = 0.45_dp*exp(-0.3_dp*0.75_dp*x); s_new = 0.55_dp*exp(-0.3_dp*0.25_dp*x)
+    call near(slider%donors, p_new, 1e-12_dp, 'Eq. 10')
+    call near(slider%acceptors, s_new, 1e-12_dp, 'Eq. 11')
+    call near(total, elementary_charge*50*((0.45_dp-p_new)-(0.55_dp-s_new)), 1e-9_dp*elementary_charge, &
+      'sliding charge')
+    slider = mosaic_surface(0.6_dp, 0.4_dp); track = mosaic_surface(0.3_dp, 0.7_dp)
+    d = mosaic_reversal_distance(m, slider, track)
+    call near(d, l0*log(1.5_dp)/(0.3_dp*0.4_dp), 1e-12_dp*d, 'Eq. 12')
+    call mosaic_slide(m, slider, track, l0**2, d, 0.0_dp, dq)
+    call near(slider%donors, slider%acceptors, 1e-12_dp, 'fractions meet at the reversal distance')
+    call near(mosaic_reversal_distance(m, mosaic_surface(0.4_dp, 0.6_dp), track), -1.0_dp, 0.0_dp, 'no reversal')
+  end subroutine
+
+  ! Owen's T and the skew normal CDF.
+  subroutine special_functions()
+    real(dp), parameter :: pi_ = acos(-1.0_dp)
+    real(dp) :: h, phi
+    integer :: n
+    call near(owen_t(0.0_dp, 0.5_dp), atan(0.5_dp)/(2*pi_), 1e-14_dp, 'T(0, a), a < 1')
+    call near(owen_t(0.0_dp, 3.0_dp), atan(3.0_dp)/(2*pi_), 1e-14_dp, 'T(0, a), a > 1')
+    do n = 0, 8
+      h = 0.6_dp*n
+      phi = 0.5_dp*erfc(-h/sqrt(2.0_dp))
+      call near(owen_t(h, 1.0_dp), 0.5_dp*phi*(1-phi), 1e-13_dp, 'T(h, 1)')
+      call near(owen_t(-h, -2.0_dp), -owen_t(h, 2.0_dp), 0.0_dp, 'T symmetry')
+      call near(skew_normal_cdf(h, 0.0_dp), phi, 1e-15_dp, 'skew normal without skew')
+      call near(skew_normal_cdf(h, 2.5_dp)+skew_normal_cdf(-h, -2.5_dp), 1.0_dp, 1e-13_dp, 'skew normal reflection')
+    end do
+    ! Half-normal limit: a -> large gives F(z) = 2 Phi(z) - 1 for z > 0.
+    call near(skew_normal_cdf(1.0_dp, 1e4_dp), erf(1.0_dp/sqrt(2.0_dp)), 1e-6_dp, 'half-normal limit')
+  end subroutine
+
+  ! Grosshans et al. (2026): upper limit, sampler, activity, depletion.
+  subroutine ssm_model_tests()
+    real(dp), parameter :: eps = -elementary_charge
+    type(ssm_model) :: m
+    type(ssm_surface) :: p, q, p2, q2
+    type(transfer_moments) :: mo
+    real(dp) :: x, total, square, cube, sd, dq, dq_swap, previous, mean_w
+    integer :: n
+    integer, parameter :: k = 20000
+    ! Binomial(N = 50, p = 0.3) carriers of charge eps: Eq. 13 recovers eps N.
+    mo = transfer_moments(eps*50*0.3_dp, abs(eps)*sqrt(50*0.3_dp*0.7_dp), sign(1.0_dp, eps)*0.4_dp/sqrt(50*0.21_dp))
+    call near(ssm_upper_limit(mo), eps*50, 1e-9_dp*abs(eps)*50, 'Eq. 13 on a binomial')
+    previous = 0.0_dp
+    do n = 1, 200
+      x = ssm_sample(mo, (n-0.5_dp)/200)
+      call require(x <= 0.0_dp .and. x >= eps*50*(1+1e-12_dp), 'sample within [Q_max, 0]')
+      call require(x <= previous+1e-30_dp, 'inversion is monotone')
+      previous = x
+    end do
+    ! Moments of the sampler far from the truncation.
+    ! Skewness for which Eq. 13 gives no upper bound; the lower bound is 7.5 sigma away.
+    mo = transfer_moments(-3e-15_dp, 4e-16_dp, -0.3_dp)
+    total = 0.0_dp; square = 0.0_dp; cube = 0.0_dp
+    do n = 1, k
+      x = ssm_sample(mo, (n-0.5_dp)/k)
+      total = total+x
+    end do
+    total = total/k
+    do n = 1, k
+      x = ssm_sample(mo, (n-0.5_dp)/k)-total
+      square = square+x**2; cube = cube+x**3
+    end do
+    sd = sqrt(square/k)
+    call near(total, mo%mean, 2e-3_dp*abs(mo%mean), 'skew normal mean')
+    call near(sd, mo%sigma, 1e-2_dp*mo%sigma, 'skew normal sigma')
+    call near(cube/k/sd**3, mo%skewness, 0.03_dp, 'skew normal skewness')
+    call near(ssm_sample(transfer_moments(0.0_dp, 1e-16_dp, 0.0_dp), 0.3_dp), 0.0_dp, 0.0_dp, 'no sites, no transfer')
+    ! Activity (Eq. 25): the reference has electrons from the wall (min < 0).
+    m%reference = ssm_reference(-2e-15_dp, 3e-16_dp, -0.2_dp, -5e-15_dp)
+    m%saturation_field = 1e6_dp
+    call near(ssm_wall_activity(m, 5e5_dp), 0.5_dp, 1e-15_dp, 'Eq. 25a')
+    call near(ssm_wall_activity(m, -5e5_dp), 1.0_dp, 0.0_dp, 'Eq. 25a clamp')
+    call near(ssm_particle_activity(m, -5e5_dp), 0.5_dp, 1e-15_dp, 'Eq. 25b')
+    call require(grounded_wall_field(-1e-15_dp, 1e-5_dp) > 0.0_dp, 'negative particle: field into the particle')
+    call near(grounded_wall_field(1e-15_dp, 1e-5_dp), -1e-15_dp/(2*acos(-1.0_dp)*eps0*1e-10_dp), 1.0_dp, &
+      'image-charge field')
+    m%saturation_field = 0.0_dp
+    ! Wall contacts of fresh particles: mean impact charge recovers mu0.
+    total = 0.0_dp
+    do n = 1, k
+      p%density_ratio = 1.0_dp
+      call ssm_wall_exchange(m, p, 1.0_dp, 0.0_dp, 0.0_dp, (n-0.5_dp)/k, dq)
+      total = total+dq
+    end do
+    call near(p%density_ratio, 1.0_dp, 0.0_dp, 'no depletion without contact area')
+    mean_w = total/k
+    call near(mean_w, m%reference%impact_mean, 0.01_dp*abs(m%reference%impact_mean), 'reference mean impact charge')
+    ! Depletion (Eq. 26) and regeneration (Eq. 27).
+    p%density_ratio = 1.0_dp
+    call ssm_wall_exchange(m, p, 1.0_dp, 0.1_dp, 0.0_dp, 0.5_dp, dq)
+    call require(p%density_ratio < 1.0_dp .and. p%density_ratio >= 0.9_dp, 'Eq. 26 depletion')
+    previous = p%density_ratio
+    do n = 1, 200
+      call ssm_wall_exchange(m, p, 1.0_dp, 0.1_dp, 0.0_dp, 0.5_dp, dq)
+      call require(p%density_ratio <= previous, 'sites never recover without regeneration')
+      previous = p%density_ratio
+    end do
+    call near(dq, ssm_wall_transfer(m%reference, 1.0_dp), 0.05_dp*abs(m%reference%impact_min), &
+      'depleted particle receives the wall charge only')
+    m%regeneration_time = 1.0_dp
+    p%density_ratio = 0.5_dp
+    call ssm_regenerate(m, p, log(2.0_dp))
+    call near(p%density_ratio, 0.75_dp, 1e-15_dp, 'regeneration')
+    ! Particle pairs: orientation and same-material symmetry.
+    p%density_ratio = 1.0_dp; q%density_ratio = 0.4_dp; p2 = p; q2 = q
+    call ssm_pair_exchange(m, p, q, 1.0_dp, 0.01_dp, 0.02_dp, 0.0_dp, [0.3_dp, 0.8_dp], dq)
+    call ssm_pair_exchange(m, q2, p2, 1.0_dp, 0.02_dp, 0.01_dp, 0.0_dp, [0.8_dp, 0.3_dp], dq_swap)
+    call near(dq+dq_swap, 0.0_dp, 1e-30_dp, 'SSM pair orientation')
+    call near(p%density_ratio, p2%density_ratio, 0.0_dp, 'SSM pair depletion orientation')
+    ! Fewer sites on q: q gives less, so p gains less than it loses (electrons, eps < 0).
+    total = 0.0_dp
+    do n = 1, k
+      p%density_ratio = 1.0_dp; q%density_ratio = 0.4_dp
+      call ssm_pair_exchange(m, p, q, 1.0_dp, 0.0_dp, 0.0_dp, 0.0_dp, [(n-0.5_dp)/k, 1-(n-0.5_dp)/k], dq)
+      total = total+dq
+    end do
+    call near(total/k, (m%reference%impact_min-m%reference%impact_mean)*(0.4_dp-1.0_dp), &
+      0.02_dp*abs(m%reference%impact_min-m%reference%impact_mean), 'SSM pair mean from site ratio')
+    ! Area ratios (Eqs. 16, 19) and the reference skewness (Eq. A4).
+    call near(ssm_wall_area_ratio(1e-4_dp, 3.0_dp, 1e-4_dp, 3.0_dp, 2.4_dp, 1.7_dp), 1.7_dp, 1e-15_dp, 'Eq. 16')
+    call near(ssm_wall_area_ratio(2e-4_dp, 6.0_dp, 1e-4_dp, 3.0_dp, 1.0_dp, 1.0_dp), 4*2**0.8_dp, 1e-12_dp, &
+      'Eq. 16 scaling')
+    call near(ssm_pair_area_ratio(1e-4_dp, 1e-4_dp, 3.0_dp, 1e-4_dp, 3.0_dp, 1.0_dp), 0.125_dp**0.4_dp, 1e-14_dp, &
+      'Eq. 19')
+    call near(ssm_reference_skewness(0.0_dp, 1.0_dp, -1.0_dp, 1.0_dp), 0.0_dp, 0.0_dp, 'Eq. A4 symmetric')
+    call near(ssm_reference_skewness(-2.0_dp, 1.0_dp, -5.0_dp, 5.0_dp), 1.0_dp*(1-0.6_dp)/(3.0_dp*0.7_dp), &
+      1e-15_dp, 'Eq. A4')
   end subroutine
 
   subroutine require(condition,message)
