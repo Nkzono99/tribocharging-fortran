@@ -135,10 +135,31 @@ module tribocharging
   end type
   integer, parameter, public :: ssm_pair_uniform_count = 2
 
+  ! Surface-resolved mosaic for sliding (Grosjean & Waitukaitis 2023, Sec. III):
+  ! one site per element, kind(x, y) with x along the sliding direction.
+  ! Used sites become patch_inert.
+  type, public :: mosaic_grid
+    integer :: n_x = 0, n_y = 0
+    integer(int8), allocatable :: kind(:,:)
+  end type
+
+  ! Gas filling the contact gap, for discharge limits in the Townsend-Paschen
+  ! form E = B p'/(C + ln(p' L)), p' = P T0/T, C = ln[A/ln(1/gamma + 1)]
+  ! (Kok & Lacks 2009, Eq. 17). Defaults: air at 1 atm. pressure <= 0 is vacuum.
+  type, public :: discharge_gas
+    real(dp) :: pressure = 101325.0_dp       ! P [Pa]
+    real(dp) :: temperature = 293.0_dp       ! T [K]
+    real(dp) :: ionization_a = 15.0_dp       ! A [1/(m Pa)]
+    real(dp) :: ionization_b = 365.0_dp      ! B [V/(m Pa)]
+    real(dp) :: secondary_emission = 0.01_dp ! gamma
+  end type
+
   ! Common geometry, fields and discharge
   public :: sphere_area, hertz_area, hertz_area_force, hertz_impact_area, sphere_inverse_capacitance
   public :: apply_pair, pair_contact_field, grounded_wall_field, point_charge_field
   public :: repelled_probabilities, breakdown_adjustment
+  ! Gas discharge (Paschen) limits
+  public :: paschen_field, paschen_charge_limit, relaxation_charge_limit, discharge_to_limit
   ! Random variates
   public :: binomial_draw, inverse_normal_cdf, normal_from_uniforms, owen_t, skew_normal_cdf
   ! Donor-acceptor (Zhang, Ozel & Hartzell 2024)
@@ -151,15 +172,18 @@ module tribocharging
   public :: condenser_relaxation_number
   ! Trapped high-energy electron reservoir (Kok & Lacks 2009)
   public :: reservoir_exchange, reservoir_tunneling_distance, tunneling_area
-  public :: init_reservoir, reservoir_transfer
+  public :: init_reservoir, reservoir_transfer, reservoir_mixture_charge
+  public :: cube_tunneling_areas, reservoir_cube_exchange, cube_mean_transfer
   ! Mosaic (Grosjean & Waitukaitis 2023)
   public :: mosaic_exchange, mosaic_moments, mosaic_mean_magnitude, mosaic_slide
   public :: mosaic_reversal_distance, mosaic_donor_difference, mosaic_patch_length
+  public :: mosaic_grid_init, mosaic_grid_patches, mosaic_grid_contact, mosaic_grid_fractions
   public :: mosaic_statistics, sample_mosaic, mosaic_exact
   ! Stochastic scaling model (Grosshans et al. 2026)
   public :: ssm_wall_exchange, ssm_pair_exchange, ssm_regenerate
   public :: ssm_wall_activity, ssm_particle_activity, ssm_upper_limit, ssm_sample
   public :: ssm_wall_area_ratio, ssm_pair_area_ratio, ssm_reference_skewness
+  public :: ssm_wall_area_fraction, ssm_pair_area_fraction, ssm_contact_factor
   public :: ssm_particle_moments, ssm_wall_transfer
 
 contains
@@ -1315,6 +1339,325 @@ contains
       end do
     end do
     t = t*w/(2.0_dp*pi)
+  end function
+
+  ! ---------------------------------------------------------------------------
+  ! Gas discharge limits. See docs/models/discharge.md. paschen_field is the
+  ! breakdown field of a gap of width L (Kok & Lacks 2009, Eq. 17; the same
+  ! Townsend form as Matsuyama & Yamamoto 1994, Eqs. 9-10).
+  ! ---------------------------------------------------------------------------
+
+  ! Breakdown field [V/m] of a gas gap of width distance. huge(1.0_dp) in vacuum
+  ! or below the left asymptote of the Paschen curve (no breakdown possible).
+  pure function paschen_field(gas, distance) result(field)
+    type(discharge_gas), intent(in) :: gas
+    real(dp), intent(in) :: distance
+    real(dp) :: field, p, x
+    real(dp), parameter :: reference_temperature = 293.0_dp
+    field = huge(1.0_dp)
+    if (gas%pressure <= 0.0_dp .or. distance <= 0.0_dp) return
+    p = gas%pressure*reference_temperature/gas%temperature
+    x = log(gas%ionization_a/log(1.0_dp/gas%secondary_emission+1.0_dp))+log(p*distance)
+    if (x <= 0.0_dp) return
+    field = gas%ionization_b*p/x
+  end function
+
+  ! Smallest charge of an isolated sphere at which its field E = Q/(4 pi eps0
+  ! (R+L)^2) exceeds the breakdown field over some distance L from its surface
+  ! (Kok & Lacks 2009, Eq. 18 and Section IV B): Q = 4 pi eps0 min_L E_br(L) (R+L)^2.
+  ! huge(1.0_dp) in vacuum.
+  pure function paschen_charge_limit(gas, radius) result(q)
+    type(discharge_gas), intent(in) :: gas
+    real(dp), intent(in) :: radius
+    real(dp) :: q, p, lo, hi, a, b, fa, fb
+    real(dp), parameter :: golden = 0.6180339887498949_dp, reference_temperature = 293.0_dp
+    integer :: k
+    q = huge(1.0_dp)
+    if (gas%pressure <= 0.0_dp) return
+    p = gas%pressure*reference_temperature/gas%temperature
+    ! ln L just above the asymptote C + ln(p L) = 0, up to far from the sphere.
+    lo = -log(gas%ionization_a/log(1.0_dp/gas%secondary_emission+1.0_dp))-log(p)+1.0e-9_dp
+    hi = max(lo+1.0_dp, log(1.0e4_dp*radius))
+    a = hi-golden*(hi-lo)
+    b = lo+golden*(hi-lo)
+    fa = gap_charge(a)
+    fb = gap_charge(b)
+    do k = 1, 200
+      if (fa < fb) then
+        hi = b; b = a; fb = fa
+        a = hi-golden*(hi-lo)
+        fa = gap_charge(a)
+      else
+        lo = a; a = b; fa = fb
+        b = lo+golden*(hi-lo)
+        fb = gap_charge(b)
+      end if
+      if (hi-lo <= 1.0e-12_dp*max(1.0_dp, abs(hi))) exit
+    end do
+    q = min(fa, fb)
+  contains
+    pure function gap_charge(log_distance) result(f)
+      real(dp), intent(in) :: log_distance
+      real(dp) :: f, e
+      e = paschen_field(gas, exp(log_distance))
+      f = huge(1.0_dp)
+      if (e < huge(1.0_dp)) f = 4.0_dp*pi*eps0*e*(radius+exp(log_distance))**2
+    end function
+  end function
+
+  ! Charge left on a particle of radius a separating from a conducting target
+  ! after charge relaxation through the gas (Matsuyama & Yamamoto 1994, Eq. 11):
+  ! Q = 4 pi eps0 a^2 E_s(d)/xi, with E_s the breakdown field of the gap d at
+  ! which relaxation ends and xi = xi(eps_r, d) the image-correction factor
+  ! there (their Fig. 5; host supplied). huge(1.0_dp) in vacuum.
+  pure function relaxation_charge_limit(gas, radius, gap, image_factor) result(q)
+    type(discharge_gas), intent(in) :: gas
+    real(dp), intent(in) :: radius, gap, image_factor
+    real(dp) :: q, e
+    q = huge(1.0_dp)
+    e = paschen_field(gas, gap)
+    if (e >= huge(1.0_dp) .or. image_factor <= 0.0_dp) return
+    q = 4.0_dp*pi*eps0*radius**2*e/image_factor
+  end function
+
+  ! Charge increment that brings |q| down to limit (zero if |q| <= limit).
+  ! Apply it with apply_pair when the charge flows back to the partner.
+  pure function discharge_to_limit(q, limit) result(dq)
+    real(dp), intent(in) :: q, limit
+    real(dp) :: dq
+    dq = 0.0_dp
+    if (abs(q) > limit) dq = sign(limit, q)-q
+  end function
+
+  ! ---------------------------------------------------------------------------
+  ! Kok & Lacks (2009) analytic charge of a mixture of particle species,
+  ! Eqs. 13-16, valid while the field does not change the barrier (e dV << E_b0).
+  ! number_density(j) [1/m^3], relative_speed(i,j) [m/s] (symmetric),
+  ! donor_density = rho_H,0 [1/m^2]. Returns the charge of one particle of each
+  ! species at the given time.
+  ! ---------------------------------------------------------------------------
+  pure function reservoir_mixture_charge(model, radius, number_density, relative_speed, donor_density, time) &
+      result(q)
+    type(reservoir_model), intent(in) :: model
+    real(dp), intent(in) :: radius(:), number_density(:), relative_speed(:,:), donor_density, time
+    real(dp) :: q(size(radius))
+    real(dp) :: delta, rate(size(radius)), tau(size(radius)), lost, gained
+    integer :: i, j, n
+    n = size(radius)
+    delta = model%distance_factor*reservoir_tunneling_distance(model, 0.0_dp)
+    do i = 1, n
+      rate(i) = 0.0_dp
+      do j = 1, n
+        rate(i) = rate(i)+number_density(j)*relative_speed(i,j)*(radius(i)+radius(j))*(2.0_dp*radius(j)+delta)
+      end do
+      rate(i) = pi*delta*rate(i)/(4.0_dp*radius(i))  ! 1/tau_i (Eq. 14)
+      tau(i) = huge(1.0_dp)
+      if (rate(i) > 0.0_dp) tau(i) = 1.0_dp/rate(i)
+    end do
+    do i = 1, n
+      lost = 0.0_dp
+      if (rate(i) > 0.0_dp) lost = 4.0_dp*pi*radius(i)**2*donor_density*one_minus_exp(time*rate(i))
+      gained = 0.0_dp
+      do j = 1, n
+        if (rate(j) <= 0.0_dp) cycle
+        gained = gained+number_density(j)*relative_speed(i,j)*radius(j)*delta*(radius(i)+radius(j)) &
+          *(2.0_dp*radius(i)+delta)*tau(j)*one_minus_exp(time*rate(j))
+      end do
+      gained = pi**2*donor_density*gained
+      q(i) = -model%carrier_charge*(lost-gained)
+    end do
+  end function
+
+  ! Cube of half side D tilted by angle gamma against a much larger body (a
+  ! plane), Kok & Lacks (2009), Appendix: areas within delta of the partner on
+  ! the small cube (Eq. A1 / rho) and on the large body (Eq. A2 / rho). Zero
+  ! where sin(gamma) or cos(gamma) < delta/D (neglected in the paper).
+  pure subroutine cube_tunneling_areas(half_side, distance, angle, area_small, area_large)
+    real(dp), intent(in) :: half_side, distance, angle
+    real(dp), intent(out) :: area_small, area_large
+    real(dp) :: s, c
+    s = abs(sin(angle))
+    c = abs(cos(angle))
+    area_small = 0.0_dp
+    area_large = 0.0_dp
+    if (distance <= 0.0_dp .or. min(s, c) < distance/half_side) return
+    area_small = distance*(half_side/s+half_side/c+distance/(s*c))
+    area_large = distance*(half_side/s+half_side/c+0.5_dp*pi*distance*(1.0_dp/s+1.0_dp/c))
+  end subroutine
+
+  ! One collision of a small cube (body i, half side D) with a large body j
+  ! at angle gamma (Eqs. A1-A2), in the manner of reservoir_exchange.
+  pure subroutine reservoir_cube_exchange(model, small, large, half_side, angle, field, dq)
+    type(reservoir_model), intent(in) :: model
+    type(surface_reservoir), intent(inout) :: small, large
+    real(dp), intent(in) :: half_side, angle, field
+    real(dp), intent(out) :: dq
+    real(dp) :: a_s, a_l, b, d_s, d_l, n_s, n_l
+    d_s = reservoir_tunneling_distance(model, field)
+    d_l = reservoir_tunneling_distance(model, -field)
+    ! Without a barrier (huge distance) every trapped carrier moves.
+    a_s = huge(1.0_dp)
+    a_l = huge(1.0_dp)
+    if (d_s < half_side) call cube_tunneling_areas(half_side, d_s*model%distance_factor, angle, a_s, b)
+    if (d_l < half_side) call cube_tunneling_areas(half_side, d_l*model%distance_factor, angle, b, a_l)
+    n_s = 0.0_dp
+    n_l = 0.0_dp
+    if (small%area > 0.0_dp) n_s = small%donors*min(1.0_dp, a_s/small%area)
+    if (large%area > 0.0_dp) n_l = large%donors*min(1.0_dp, a_l/large%area)
+    small%donors = max(0.0_dp, small%donors-n_s)
+    large%donors = max(0.0_dp, large%donors-n_l)
+    dq = -model%carrier_charge*(n_s-n_l)
+  end subroutine
+
+  ! Charge of the large body averaged over the angle for fresh surfaces
+  ! (Eq. A4, D >> delta): 2 rho delta^2 [(1 - 2/pi) ln(D/delta) + ln 2] carriers.
+  pure function cube_mean_transfer(model, half_side, donor_density) result(dq)
+    type(reservoir_model), intent(in) :: model
+    real(dp), intent(in) :: half_side, donor_density
+    real(dp) :: dq, delta
+    delta = model%distance_factor*reservoir_tunneling_distance(model, 0.0_dp)
+    dq = -model%carrier_charge*2.0_dp*donor_density*delta**2 &
+      *((1.0_dp-2.0_dp/pi)*log(half_side/delta)+log(2.0_dp))
+  end function
+
+  ! 1 - exp(-x) without cancellation for small x.
+  pure function one_minus_exp(x) result(y)
+    real(dp), intent(in) :: x
+    real(dp) :: y
+    if (abs(x) < 1.0e-4_dp) then
+      y = x*(1.0_dp-x*(0.5_dp-x*(1.0_dp/6.0_dp-x/24.0_dp)))
+    else
+      y = 1.0_dp-exp(-x)
+    end if
+  end function
+
+  ! ---------------------------------------------------------------------------
+  ! Surface-resolved sliding of the generalized mosaic model (Grosjean &
+  ! Waitukaitis 2023, Section III): every site holds one carrier, patches are
+  ! k x k blocks of sites with k = round(l/l0), and used sites become inert.
+  ! ---------------------------------------------------------------------------
+
+  ! Number of patches of an n_x x n_y grid: the uniforms mosaic_grid_init needs.
+  pure function mosaic_grid_patches(model, n_x, n_y) result(n)
+    type(mosaic_model), intent(in) :: model
+    integer, intent(in) :: n_x, n_y
+    integer :: n, k
+    k = max(1, nint(model%patch_length/model%site_length))
+    n = ((n_x+k-1)/k)*((n_y+k-1)/k)
+  end function
+
+  ! Each patch is a donor patch with probability surface%donors, an acceptor
+  ! patch with probability surface%acceptors and inert otherwise.
+  ! uniforms: mosaic_grid_patches(model, n_x, n_y) values, patch by patch
+  ! along x first.
+  pure subroutine mosaic_grid_init(grid, model, n_x, n_y, surface, uniforms)
+    type(mosaic_grid), intent(out) :: grid
+    type(mosaic_model), intent(in) :: model
+    integer, intent(in) :: n_x, n_y
+    type(mosaic_surface), intent(in) :: surface
+    real(dp), intent(in) :: uniforms(:)
+    integer :: k, px, py, m, n_px
+    integer(int8) :: kind
+    k = max(1, nint(model%patch_length/model%site_length))
+    grid%n_x = n_x
+    grid%n_y = n_y
+    allocate(grid%kind(n_x, n_y))
+    n_px = (n_x+k-1)/k
+    do py = 1, (n_y+k-1)/k
+      do px = 1, n_px
+        m = (py-1)*n_px+px
+        if (uniforms(m) < surface%donors) then
+          kind = patch_donor
+        else if (uniforms(m) < surface%donors+surface%acceptors) then
+          kind = patch_acceptor
+        else
+          kind = patch_inert
+        end if
+        grid%kind((px-1)*k+1:min(px*k, n_x), (py-1)*k+1:min(py*k, n_y)) = kind
+      end do
+    end do
+  end subroutine
+
+  ! One contact at sliding offset: slider site (x, y) faces track site
+  ! (x + offset, y). A donor facing an acceptor passes its carrier with
+  ! probability alpha_ij (slider to track) or alpha_ji, and both sites become
+  ! inert. dq is the charge gained by the slider (the track gets -dq).
+  ! uniforms: slider%n_x*slider%n_y values, one per slider site (x fastest).
+  ! Advance offset by one site per contact (d = offset l0).
+  pure subroutine mosaic_grid_contact(model, slider, track, offset, field, uniforms, dq)
+    type(mosaic_model), intent(in) :: model
+    type(mosaic_grid), intent(inout) :: slider, track
+    integer, intent(in) :: offset
+    real(dp), intent(in) :: field, uniforms(:)
+    real(dp), intent(out) :: dq
+    real(dp) :: a_ij, a_ji, n_ij, n_ji
+    integer :: x, y, xt
+    call repelled_probabilities(model%transfer_probability, model%carrier_charge, field, &
+      model%repelling_field, a_ij, a_ji)
+    n_ij = 0.0_dp
+    n_ji = 0.0_dp
+    do y = 1, min(slider%n_y, track%n_y)
+      do x = max(1, 1-offset), min(slider%n_x, track%n_x-offset)
+        xt = x+offset
+        if (slider%kind(x, y) == patch_donor .and. track%kind(xt, y) == patch_acceptor) then
+          if (uniforms((y-1)*slider%n_x+x) < a_ij) then
+            n_ij = n_ij+1.0_dp
+            slider%kind(x, y) = patch_inert
+            track%kind(xt, y) = patch_inert
+          end if
+        else if (track%kind(xt, y) == patch_donor .and. slider%kind(x, y) == patch_acceptor) then
+          if (uniforms((y-1)*slider%n_x+x) < a_ji) then
+            n_ji = n_ji+1.0_dp
+            slider%kind(x, y) = patch_inert
+            track%kind(xt, y) = patch_inert
+          end if
+        end if
+      end do
+    end do
+    dq = -model%carrier_charge*(n_ij-n_ji)
+  end subroutine
+
+  ! Current donor and acceptor fractions of a grid.
+  pure function mosaic_grid_fractions(grid) result(surface)
+    type(mosaic_grid), intent(in) :: grid
+    type(mosaic_surface) :: surface
+    real(dp) :: n
+    surface%donors = 0.0_dp
+    surface%acceptors = 0.0_dp
+    if (grid%n_x <= 0 .or. grid%n_y <= 0) return
+    n = real(grid%n_x, dp)*real(grid%n_y, dp)
+    surface%donors = real(count(grid%kind == patch_donor), dp)/n
+    surface%acceptors = real(count(grid%kind == patch_acceptor), dp)/n
+  end function
+
+  ! ---------------------------------------------------------------------------
+  ! SSM contact-area fractions for the depletion (Grosshans et al. 2026,
+  ! Eq. 29, k_e = 1, chi_p >> chi_w) and the rolling/sliding factor of Eq. 16.
+  ! compliance = chi_p = (1 - nu^2)/E of the particle [1/Pa].
+  ! ---------------------------------------------------------------------------
+
+  ! A_w/A_p of a particle-wall contact (Eq. 29a).
+  pure function ssm_wall_area_fraction(density, speed, compliance, contact_factor) result(f)
+    real(dp), intent(in) :: density, speed, compliance, contact_factor
+    real(dp) :: f
+    f = contact_factor*(5.0_dp/128.0_dp*pi*density*speed**2*compliance)**0.4_dp
+  end function
+
+  ! A_ij/A_p of particle i in a particle-particle contact (Eq. 29b).
+  pure function ssm_pair_area_fraction(radius_i, radius_j, density, speed, compliance) result(f)
+    real(dp), intent(in) :: radius_i, radius_j, density, speed, compliance
+    real(dp) :: f
+    f = (5.0_dp/128.0_dp*pi*density*speed**2*radius_j**5 &
+      /((radius_i+radius_j)**2*(radius_i**3+radius_j**3))*compliance)**0.4_dp
+  end function
+
+  ! beta_c = 4 beta_a r (pi/A_w)^(1/2) for a particle rolling once over its
+  ! circumference during a wall contact of Hertz area A_w (Section II D).
+  pure function ssm_contact_factor(radius, area, rolling_factor) result(beta)
+    real(dp), intent(in) :: radius, area, rolling_factor
+    real(dp) :: beta
+    beta = 1.0_dp
+    if (area > 0.0_dp) beta = 4.0_dp*rolling_factor*radius*sqrt(pi/area)
   end function
 
   ! Binomial(trials, p) variate from one uniform. trials holds an integer value.

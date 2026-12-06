@@ -53,6 +53,6 @@ dq_i = C_c (V_c - V_el - g dq_i)
 
 - 決定論的なモデルです。同じ条件の衝突での電荷のばらつき、同じ材料どうしの帯電、粒径による極性、繰り返し接触での符号の反転は出せません（Grosshans et al. 2026 の Fig. 1）。それらには [mosaic](mosaic.md)、[donor–acceptor](donor_acceptor.md)、[SSM](ssm.md) を使います。
 - `z0` と `k` は実効的な値で、表面の粗さ、真実接触面積、接触時間の影響をまとめて含みます。文献の値は大気中の実験から決めたもので、月面の真空にそのまま使えるとは限りません。
-- 気体の放電による電荷の緩和（Matsuyama & Yamamoto の charge relaxation model、Paschen の法則）は入れていません。電場の上限で切る放電だけを用意しています。
+- 大気中では、離れるときの気体の放電で電荷の一部が戻ります（Matsuyama & Yamamoto の放電緩和）。`condenser_exchange` の後に `discharge_to_limit(q_i, relaxation_charge_limit(gas, radius, gap, image_factor))` を `apply_pair` で適用します（[discharge.md](discharge.md)）。Matsuyama & Yamamoto (1994) は、大気中の平衡電荷が標的の仕事関数によらないことから、平衡電荷を決めるのは接触電位差ではなくこの緩和だと論じています。
 
 記法、符号の約束、参考文献は [models.md](../models.md) にあります。

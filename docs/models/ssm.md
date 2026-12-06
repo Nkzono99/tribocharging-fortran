@@ -19,6 +19,8 @@
 | `ssm_sample(moments, uniform)` | 切断した歪正規分布から `Q_i` を逆変換で引く（式 12） |
 | `ssm_wall_area_ratio(radius, speed, reference_radius, reference_speed, roughness, contact_factor)` | 壁の接触の面積比 `A/A0`（式 16） |
 | `ssm_pair_area_ratio(radius_i, radius_j, speed, reference_radius, reference_speed, roughness)` | 粒子どうしの面積比 `A/A0`（式 19） |
+| `ssm_wall_area_fraction(density, speed, compliance, contact_factor)`、`ssm_pair_area_fraction(radius_i, radius_j, density, speed, compliance)` | 枯渇に使う接触面積の割合 `A_m/A_p`（式 29a、29b） |
+| `ssm_contact_factor(radius, area, rolling_factor)` | 転がりと滑りの係数 `beta_c = 4 beta_a r (pi/A_w)^(1/2)`（II D 節） |
 | `ssm_reference_skewness(mean, sigma, minimum, maximum)` | 基準の歪度 γ0 を平均・標準偏差・最小値・最大値から求める（式 A4、III A 節） |
 | `skew_normal_cdf(z, a)`、`owen_t(h, a)` | 標準歪正規分布の累積分布と Owen の T 関数 |
 
@@ -67,17 +69,17 @@ alpha_i/alpha0 = 1 - sgn(ΔQ0,min - mu0) E.n / |E_sat|     (25b)
 c_m/c0 = c_{m-1}/c0 * [1 - (A_m/A_p)(alpha_i,m/alpha0)(Q_i,m/Q_i,max)]      (26)
 ```
 
-で減ります。`A_m/A_p` は接触面積と粒子の表面積 `4 pi r²` の比で、ホストが `area_fraction` として渡します（Hertz の面積なら `hertz_impact_area(...)/sphere_area(r)`、論文の式 29）。壁は接地した導体なので減りません。`ssm_regenerate` は式 27 の第 2 項を連続時間の形 `d(c/c0)/dt = (1 - c/c0)/tau_r` で積分します。
+で減ります。`A_m/A_p` は接触面積と粒子の表面積 `4 pi r²` の比で、ホストが `area_fraction` として渡します。論文の式 29（反発係数 1、`chi_p >> chi_w`）は `ssm_wall_area_fraction` と `ssm_pair_area_fraction` にあり、`compliance` は `chi_p = (1 - nu²)/E` です。壁は接地した導体なので減りません。`ssm_regenerate` は式 27 の第 2 項を連続時間の形 `d(c/c0)/dt = (1 - c/c0)/tau_r` で積分します。
 
 ### 接触面積の比（式 16、19）
 
-`ssm_wall_area_ratio` は `beta_c (r/r0)^(2 beta_r) (v/v0)^(4/5)`、`ssm_pair_area_ratio` は `[r_i⁵ r_j⁵ / (r0⁵ (r_i+r_j)² (r_i³+r_j³)) (v/v0)²]^(2 beta_r/5)` です。`beta_r` は粗さの補正（論文は 2.4）、`beta_c` は転がりと滑りによる面積の増加（論文の壁の接触では `4 beta_a r (pi/A_w)^(1/2)`、`beta_a = 1`）です。式 16 では速度の指数が `beta_r` によらず 4/5 で、論文のとおりに実装しています。面積比はホストが別の方法で求めて渡してもかまいません。
+`ssm_wall_area_ratio` は `beta_c (r/r0)^(2 beta_r) (v/v0)^(4/5)`、`ssm_pair_area_ratio` は `[r_i⁵ r_j⁵ / (r0⁵ (r_i+r_j)² (r_i³+r_j³)) (v/v0)²]^(2 beta_r/5)` です。`beta_r` は粗さの補正（論文は 2.4）、`beta_c` は転がりと滑りによる面積の増加（論文の壁の接触では `4 beta_a r (pi/A_w)^(1/2)`、`beta_a = 1`。`ssm_contact_factor`）です。式 16 では速度の指数が `beta_r` によらず 4/5 で、論文のとおりに実装しています。面積比はホストが別の方法で求めて渡してもかまいません。
 
 ## 仮定と適用範囲
 
 - 基準の衝突（新しく帯電していない粒子が、外部電場なしで導体の標的に衝突する）の 4 つの統計量が必要です。論文の PMMA と PS の値は大気圧・室温の実験のもので、月面の真空や月面の物質には使えません。このライブラリは基準の値を同梱していません。
 - `ΔQ0,min` を壁からの移動の平均 `mu_w0` とみなす近似（式 10）が、論文の挙げる最大の不確かさです。
 - 粒子どうしの接触の分布を、壁との接触の測定から推定しています（論文の III B 節で検証）。異なる材料の絶縁体どうしの接触は、論文で検証された使い方ではありません。
-- 放電は入れていません。電場による飽和は活性の低下で表します。
+- 放電は入れていません。電場による飽和は活性の低下で表します。大気中の放電の上限が要るなら [discharge.md](discharge.md) の手続きを別に使います。
 
 記法、符号の約束、参考文献は [models.md](../models.md) にあります。
