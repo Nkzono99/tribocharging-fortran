@@ -81,16 +81,86 @@ module tribocharging
     real(dp), allocatable :: remaining(:)     ! unused elements of each patch
   end type
 
+  ! Condenser model (Harper; Matsusaka & Masuda): contact capacitor charged by
+  ! the contact potential difference. contact_potential = (W_j - W_i)/e.
+  type, public :: condenser_model
+    real(dp) :: gap = 4.0e-10_dp            ! z0 [m], effective separation of the contact capacitor
+    real(dp) :: efficiency = 1.0_dp         ! k, share of the contact capacitance that charges
+    real(dp) :: contact_potential = 0.0_dp  ! V_c [V], oriented i minus j
+    real(dp) :: breakdown_field = 0.0_dp    ! E_bd [V/m]; 0 disables discharge
+    integer :: breakdown = breakdown_upper  ! treatment of the discharge (as in da_model)
+  end type
+
+  ! Trapped high-energy electron model (Lowell & Truscott; Lacks et al. 2008;
+  ! Kok & Lacks 2009). The state of a body is a surface_reservoir.
+  type, public :: reservoir_model
+    real(dp) :: tunneling_distance = 1.0e-9_dp ! delta_0 [m], used when barrier_energy <= 0
+    real(dp) :: barrier_energy = 0.0_dp        ! E_b0 [J]; > 0 computes delta_0 (Eqs. 2, 4, 5)
+    real(dp) :: collision_time = 1.0e-9_dp     ! t_coll [s]
+    real(dp) :: trap_radius = 1.0e-10_dp       ! a [m], radius of the trap well
+    real(dp) :: distance_factor = 1.0_dp       ! C_E, delta_eff = C_E delta_0 (Section IV C)
+    real(dp) :: carrier_charge = -elementary_charge ! signed charge of one carrier [C]
+    logical :: stochastic = .false.            ! .true.: binomial draw of the carriers moved
+  end type
+  integer, parameter, public :: reservoir_uniform_count = 2
+
+  ! Generalized mosaic model (Grosjean & Waitukaitis 2023). Fractions of the
+  ! surface that are donor and acceptor sites; s = 1 - p for a two-state surface.
+  type, public :: mosaic_surface
+    real(dp) :: donors = 0.5_dp     ! p
+    real(dp) :: acceptors = 0.5_dp  ! s
+  end type
+
+  type, public :: mosaic_model
+    real(dp) :: site_length = 1.0e-9_dp             ! l0 [m]
+    real(dp) :: patch_length = 1.0e-9_dp            ! l [m], correlation length (>= l0)
+    real(dp) :: transfer_probability = 0.1_dp       ! alpha
+    real(dp) :: carrier_charge = -elementary_charge ! signed charge of one carrier [C]
+    real(dp) :: repelling_field = 0.0_dp            ! E_r [V/m]; 0 disables the field effect
+  end type
+  integer, parameter, public :: mosaic_uniform_count = 4
+  ! |mean|/sigma at which the two terms of Eq. 6 are equal (Eq. 7).
+  real(dp), parameter, public :: mosaic_regime_ratio = 0.8769_dp
+
+  ! Stochastic scaling model (Grosshans et al. 2026).
+  type, public :: ssm_model
+    type(ssm_reference) :: reference
+    real(dp) :: saturation_field = 0.0_dp  ! |E_sat| [V/m] of Eq. 25; 0 disables it
+    real(dp) :: regeneration_time = 0.0_dp ! tau_r [s] of Eq. 27; 0 disables regeneration
+  end type
+
+  ! Charging-site density of an insulating particle relative to the reference.
+  type, public :: ssm_surface
+    real(dp) :: density_ratio = 1.0_dp  ! c/c0
+  end type
+  integer, parameter, public :: ssm_pair_uniform_count = 2
+
+  ! Common geometry, fields and discharge
+  public :: sphere_area, hertz_area, hertz_area_force, hertz_impact_area, sphere_inverse_capacitance
+  public :: apply_pair, pair_contact_field, grounded_wall_field, point_charge_field
+  public :: repelled_probabilities, breakdown_adjustment
+  ! Random variates
+  public :: binomial_draw, inverse_normal_cdf, normal_from_uniforms, owen_t, skew_normal_cdf
+  ! Donor-acceptor (Zhang, Ozel & Hartzell 2024)
   public :: da_exchange, da_discharge, da_sites_per_patch
   public :: init_da_surface, da_patch_count, da_moments, da_expected, da_sample, da_apply
-  public :: binomial_draw, inverse_normal_cdf
-  public :: pair_contact_field, point_charge_field, repelled_probabilities, breakdown_adjustment
-  public :: hertz_impact_area
   public :: meso_init, meso_patch_total, meso_uniform_count, meso_exchange
+  ! Condenser
+  public :: condenser_exchange, condenser_discharge, condenser_capacitance, condenser_transfer
+  public :: sphere_pair_potential, sphere_pair_response, condenser_saturation, condenser_repeated
+  public :: condenser_relaxation_number
+  ! Trapped high-energy electron reservoir (Kok & Lacks 2009)
+  public :: reservoir_exchange, reservoir_tunneling_distance, tunneling_area
+  public :: init_reservoir, reservoir_transfer
+  ! Mosaic (Grosjean & Waitukaitis 2023)
+  public :: mosaic_exchange, mosaic_moments, mosaic_mean_magnitude, mosaic_slide
+  public :: mosaic_reversal_distance, mosaic_donor_difference, mosaic_patch_length
+  public :: mosaic_statistics, sample_mosaic, mosaic_exact
+  ! Stochastic scaling model (Grosshans et al. 2026)
+  public :: ssm_wall_exchange, ssm_pair_exchange, ssm_regenerate
+  public :: ssm_wall_activity, ssm_particle_activity, ssm_upper_limit, ssm_sample
+  public :: ssm_wall_area_ratio, ssm_pair_area_ratio, ssm_reference_skewness
   public :: ssm_particle_moments, ssm_wall_transfer
-  public :: sphere_area, hertz_area, hertz_area_force, sphere_inverse_capacitance
-  public :: condenser_transfer, apply_pair, init_reservoir, reservoir_transfer
-  public :: mosaic_statistics, sample_mosaic, mosaic_exact, normal_from_uniforms
 
 contains
 
@@ -340,15 +410,25 @@ contains
     real(dp), intent(in) :: n_patches, sites_per_patch, alpha_ij, alpha_ji
     real(dp), intent(in) :: uniforms(da_uniform_count)
     type(da_transfer) :: transfer
-    real(dp) :: p_plus, p_minus, k_plus, k_minus, conditional
+    real(dp) :: p_plus, p_minus
     call da_pair_probabilities(i, j, p_plus, p_minus)
+    transfer = patch_draw(n_patches, sites_per_patch, p_plus, p_minus, alpha_ij, alpha_ji, uniforms)
+    call da_cap(i, j, transfer)
+  end function
+
+  ! Multinomial patch-pair counts K+ (i donor facing j acceptor) and K-
+  ! (the reverse) out of n_patches, then binomial carrier counts with
+  ! sites_per_patch carriers per patch. Uses four uniforms.
+  pure function patch_draw(n_patches, sites_per_patch, p_plus, p_minus, alpha_ij, alpha_ji, uniforms) result(transfer)
+    real(dp), intent(in) :: n_patches, sites_per_patch, p_plus, p_minus, alpha_ij, alpha_ji, uniforms(4)
+    type(da_transfer) :: transfer
+    real(dp) :: k_plus, k_minus, conditional
     k_plus = binomial_draw(n_patches, p_plus, uniforms(1))
     conditional = 0.0_dp
     if (p_plus < 1.0_dp) conditional = min(1.0_dp, p_minus/(1.0_dp-p_plus))
     k_minus = binomial_draw(n_patches-k_plus, conditional, uniforms(2))
     transfer%n_ij = binomial_draw(sites_per_patch*k_plus, alpha_ij, uniforms(3))
     transfer%n_ji = binomial_draw(sites_per_patch*k_minus, alpha_ji, uniforms(4))
-    call da_cap(i, j, transfer)
   end function
 
   ! Consume the used sites and return the conventional charge increment of i.
@@ -415,6 +495,15 @@ contains
     field = -q_i/radius_i**2
     if (radius_j > 0.0_dp) field = field + q_j/radius_j**2
     field = field/(4.0_dp*pi*eps0)
+  end function
+
+  ! Field E.n_ij at the contact of a sphere i (charge q) touching a grounded
+  ! conducting plane j, including the image charge; n_ij points from the plane
+  ! into the sphere. |E| = |q|/(2 pi eps0 R^2) (Grosshans et al. 2026, Eq. 21).
+  pure function grounded_wall_field(q, radius) result(field)
+    real(dp), intent(in) :: q, radius
+    real(dp) :: field
+    field = -q/(2.0_dp*pi*eps0*radius**2)
   end function
 
   ! Coulomb field of a point charge (or a uniformly charged sphere, outside
@@ -638,6 +727,595 @@ contains
     moved = binomial_draw(elements, alpha*donors*acceptors/elements**2, uniform)
     moved = min(moved, donors, acceptors)
   end function transfer_patch
+
+  ! ---------------------------------------------------------------------------
+  ! Condenser model (Harper 1967; Matsusaka et al. 2000; review: Zhao et al.
+  ! 2023, Eq. 9). See docs/models/condenser.md. The contact forms a capacitor
+  ! C_c = k eps0 A/z0 that is charged by the contact potential difference V_c
+  ! against the potential difference V_el the existing charges already make.
+  ! The closure is implicit in the transferred charge (condenser_transfer).
+  ! ---------------------------------------------------------------------------
+
+  pure function condenser_capacitance(model, area) result(c)
+    type(condenser_model), intent(in) :: model
+    real(dp), intent(in) :: area
+    real(dp) :: c
+    c = model%efficiency*eps0*max(0.0_dp, area)/model%gap
+  end function
+
+  ! One contact of area A. potential = V_i - V_j before the contact and
+  ! response = d(V_i - V_j)/d(dq_i), e.g. sphere_pair_potential and
+  ! sphere_pair_response, or values from a field solver.
+  pure subroutine condenser_exchange(model, area, potential, response, dq)
+    type(condenser_model), intent(in) :: model
+    real(dp), intent(in) :: area, potential, response
+    real(dp), intent(out) :: dq
+    dq = condenser_transfer(max(0.0_dp, area), model%efficiency*eps0/model%gap, &
+      model%contact_potential, potential, response)
+  end subroutine
+
+  ! Discharge after the exchange (same treatment as da_discharge).
+  pure function condenser_discharge(model, q_i, radius_i, q_j, radius_j, field, uniform) result(dq)
+    type(condenser_model), intent(in) :: model
+    real(dp), intent(in) :: q_i, radius_i, q_j, radius_j, field, uniform
+    real(dp) :: dq
+    dq = breakdown_adjustment(q_i, radius_i, q_j, radius_j, model%breakdown_field, model%breakdown, uniform, field)
+  end function
+
+  ! V_i - V_j of two isolated spheres, neglecting their mutual capacitance.
+  ! radius_j <= 0 is a grounded conductor (V_j = 0).
+  pure function sphere_pair_potential(q_i, radius_i, q_j, radius_j) result(v)
+    real(dp), intent(in) :: q_i, radius_i, q_j, radius_j
+    real(dp) :: v
+    v = q_i*sphere_inverse_capacitance(radius_i)
+    if (radius_j > 0.0_dp) v = v-q_j*sphere_inverse_capacitance(radius_j)
+  end function
+
+  ! d(V_i - V_j)/d(dq_i) for sphere_pair_potential: 1/C_i + 1/C_j.
+  pure function sphere_pair_response(radius_i, radius_j) result(g)
+    real(dp), intent(in) :: radius_i, radius_j
+    real(dp) :: g
+    g = sphere_inverse_capacitance(radius_i)
+    if (radius_j > 0.0_dp) g = g+sphere_inverse_capacitance(radius_j)
+  end function
+
+  ! Charge of i at which the exchange stops, when V_el = response q_i
+  ! (an isolated, initially neutral pair or a sphere on a grounded wall).
+  pure function condenser_saturation(model, response) result(q)
+    type(condenser_model), intent(in) :: model
+    real(dp), intent(in) :: response
+    real(dp) :: q
+    q = 0.0_dp
+    if (response > 0.0_dp) q = model%contact_potential/response
+  end function
+
+  ! Charge of i after n identical contacts starting from q0 with V_el =
+  ! response q_i: q_n = q_sat + (q0 - q_sat) exp(-n/n0) (Matsusaka's
+  ! repeated-impact law; Zhao et al. 2023, Eq. 17), n0 = condenser_relaxation_number.
+  pure function condenser_repeated(model, area, response, q0, contacts) result(q)
+    type(condenser_model), intent(in) :: model
+    real(dp), intent(in) :: area, response, q0, contacts
+    real(dp) :: q, c
+    c = condenser_capacitance(model, area)
+    if (response <= 0.0_dp) then
+      q = q0+contacts*c*model%contact_potential
+      return
+    end if
+    q = condenser_saturation(model, response)
+    q = q+(q0-q)*exp(-contacts*log(1.0_dp+c*response))
+  end function
+
+  ! n0 = 1/ln(1 + C_c g): contacts per e-fold of the approach to saturation.
+  pure function condenser_relaxation_number(model, area, response) result(n0)
+    type(condenser_model), intent(in) :: model
+    real(dp), intent(in) :: area, response
+    real(dp) :: n0, x
+    x = condenser_capacitance(model, area)*max(0.0_dp, response)
+    n0 = huge(1.0_dp)
+    if (x > 0.0_dp) n0 = 1.0_dp/log(1.0_dp+x)
+  end function
+
+  ! ---------------------------------------------------------------------------
+  ! Trapped high-energy electron reservoir (Kok & Lacks 2009, PRE 79, 051304).
+  ! See docs/models/reservoir.md. Every trapped carrier within the tunneling
+  ! distance delta of the partner's surface moves to an empty low-energy state
+  ! there; receivers are unlimited. Donor density is uniform over the surface.
+  ! ---------------------------------------------------------------------------
+
+  ! Tunneling distance for carriers leaving body i (Eq. 2), with the barrier
+  ! raised or lowered by the contact field (Eqs. 4-5): E_b = E_b0 + q_c E delta,
+  ! field = E.n_ij (j -> i). Carriers leaving j see -field. Returns
+  ! huge(1.0_dp) when the field removes the barrier (no solution of Eqs. 2-5).
+  pure function reservoir_tunneling_distance(model, field) result(distance)
+    type(reservoir_model), intent(in) :: model
+    real(dp), intent(in) :: field
+    real(dp) :: distance, c, s, lo, hi, mid, eta
+    real(dp), parameter :: hbar = 1.054571817e-34_dp, electron_mass = 9.1093837015e-31_dp
+    integer :: k
+    distance = model%tunneling_distance
+    if (model%barrier_energy <= 0.0_dp) return
+    eta = 1.12_dp/pi**2*(2.0_dp+pi)
+    ! delta sqrt(E_b) = c, with c from Eq. 2.
+    c = hbar/sqrt(8.0_dp*electron_mass) &
+      *log(hbar*model%collision_time/(eta*electron_mass*model%trap_radius**2))
+    distance = 0.0_dp
+    if (c <= 0.0_dp) return
+    s = model%carrier_charge*field
+    lo = 0.0_dp
+    if (s >= 0.0_dp) then
+      hi = c/sqrt(model%barrier_energy)
+    else
+      ! delta sqrt(E_b0 + s delta) peaks at 2 E_b0/(3|s|); below c no barrier remains.
+      hi = 2.0_dp*model%barrier_energy/(3.0_dp*abs(s))
+      if (hi*sqrt(model%barrier_energy+s*hi) < c) then
+        distance = huge(1.0_dp)
+        return
+      end if
+    end if
+    do k = 1, 200
+      mid = 0.5_dp*(lo+hi)
+      if (mid*sqrt(max(0.0_dp, model%barrier_energy+s*mid)) < c) then
+        lo = mid
+      else
+        hi = mid
+      end if
+      if (hi-lo <= 4.0_dp*spacing(hi)) exit
+    end do
+    distance = 0.5_dp*(lo+hi)
+  end function
+
+  ! Surface area of sphere i within distance of the surface of j at the
+  ! contact point (Kok & Lacks 2009, Eqs. 6-9): pi R_i d (2 R_j + d)/(R_i + R_j).
+  ! radius_j <= 0: j is a plane (2 pi R_i d); radius_i <= 0: i is a plane
+  ! (pi d (2 R_j + d)). Limited to the whole sphere.
+  pure function tunneling_area(radius_i, radius_j, distance) result(area)
+    real(dp), intent(in) :: radius_i, radius_j, distance
+    real(dp) :: area
+    area = 0.0_dp
+    if (distance <= 0.0_dp .or. (radius_i <= 0.0_dp .and. radius_j <= 0.0_dp)) return
+    if (radius_i <= 0.0_dp) then
+      area = sphere_area(radius_j)
+      if (distance < 2.0_dp*radius_j) area = min(area, pi*distance*(2.0_dp*radius_j+distance))
+      return
+    end if
+    area = sphere_area(radius_i)
+    if (distance >= 2.0_dp*radius_i) return
+    if (radius_j > 0.0_dp) then
+      area = min(area, pi*radius_i*distance*(2.0_dp*radius_j+distance)/(radius_i+radius_j))
+    else
+      area = min(area, 2.0_dp*pi*radius_i*distance)
+    end if
+  end function
+
+  ! Share of the trapped carriers of a body that reach the partner.
+  pure function reservoir_fraction(model, state, radius, radius_partner, distance) result(f)
+    type(reservoir_model), intent(in) :: model
+    type(surface_reservoir), intent(in) :: state
+    real(dp), intent(in) :: radius, radius_partner, distance
+    real(dp) :: f, d
+    f = 0.0_dp
+    if (state%area <= 0.0_dp) return
+    d = huge(1.0_dp)
+    if (distance < huge(1.0_dp)/max(1.0_dp, model%distance_factor)) d = model%distance_factor*distance
+    f = min(1.0_dp, tunneling_area(radius, radius_partner, d)/state%area)
+  end function
+
+  ! One collision of the Kok & Lacks model. field = E.n_ij at the contact before
+  ! the transfer (pair_contact_field, grounded_wall_field or a neighbour sum).
+  ! radius_j <= 0 makes j a plane. With model%stochastic, the moved carriers are
+  ! binomial draws (reservoir_uniform_count uniforms); otherwise the mean.
+  pure subroutine reservoir_exchange(model, i, j, radius_i, radius_j, field, dq, uniforms)
+    type(reservoir_model), intent(in) :: model
+    type(surface_reservoir), intent(inout) :: i, j
+    real(dp), intent(in) :: radius_i, radius_j, field
+    real(dp), intent(out) :: dq
+    real(dp), intent(in), optional :: uniforms(reservoir_uniform_count)
+    real(dp) :: f_i, f_j, n_i, n_j
+    f_i = reservoir_fraction(model, i, radius_i, radius_j, reservoir_tunneling_distance(model, field))
+    f_j = reservoir_fraction(model, j, radius_j, radius_i, reservoir_tunneling_distance(model, -field))
+    if (model%stochastic) then
+      n_i = binomial_draw(aint(i%donors), f_i, uniforms(1))
+      n_j = binomial_draw(aint(j%donors), f_j, uniforms(2))
+    else
+      n_i = i%donors*f_i
+      n_j = j%donors*f_j
+    end if
+    i%donors = max(0.0_dp, i%donors-n_i)
+    j%donors = max(0.0_dp, j%donors-n_j)
+    dq = -model%carrier_charge*(n_i-n_j)
+  end subroutine
+
+  ! ---------------------------------------------------------------------------
+  ! Generalized mosaic model (Grosjean & Waitukaitis 2023, PRMaterials 7,
+  ! 065601). See docs/models/mosaic.md. A contact of area A holds N = A/l^2
+  ! patch pairs of n = (l/l0)^2 sites; a donor patch facing an acceptor patch
+  ! passes Binomial(n, alpha) carriers. Surfaces of a single contact are fresh.
+  ! ---------------------------------------------------------------------------
+
+  pure subroutine mosaic_setup(model, i, j, field, n, alpha_ij, alpha_ji, p_plus, p_minus)
+    type(mosaic_model), intent(in) :: model
+    type(mosaic_surface), intent(in) :: i, j
+    real(dp), intent(in) :: field
+    real(dp), intent(out) :: n, alpha_ij, alpha_ji, p_plus, p_minus
+    n = 1.0_dp
+    if (model%patch_length > model%site_length) n = anint((model%patch_length/model%site_length)**2)
+    call repelled_probabilities(model%transfer_probability, model%carrier_charge, field, &
+      model%repelling_field, alpha_ij, alpha_ji)
+    p_plus = i%donors*j%acceptors
+    p_minus = j%donors*i%acceptors
+  end subroutine
+
+  pure function mosaic_patch_side(model) result(l)
+    type(mosaic_model), intent(in) :: model
+    real(dp) :: l
+    l = max(model%patch_length, model%site_length)
+  end function
+
+  ! Mean, standard deviation and support of dq_i for one contact of area A
+  ! (Eqs. 1-5 without the alpha^2 and p_A ~ p_B approximations).
+  pure function mosaic_moments(model, i, j, area, field) result(stats)
+    type(mosaic_model), intent(in) :: model
+    type(mosaic_surface), intent(in) :: i, j
+    real(dp), intent(in) :: area, field
+    type(charge_statistics) :: stats
+    type(da_statistics) :: counts
+    real(dp) :: n, a_ij, a_ji, p_plus, p_minus, patches, extreme
+    call mosaic_setup(model, i, j, field, n, a_ij, a_ji, p_plus, p_minus)
+    patches = max(0.0_dp, area)/mosaic_patch_side(model)**2
+    counts = da_moments(da_surface(1.0_dp, i%donors, i%acceptors), da_surface(1.0_dp, j%donors, j%acceptors), &
+      patches, n, a_ij, a_ji)
+    stats%mean = -model%carrier_charge*(counts%mean_ij-counts%mean_ji)
+    stats%sigma = abs(model%carrier_charge)*counts%sigma_net
+    ! Support: every carrier of every patch pair moving one way.
+    extreme = abs(model%carrier_charge)*patches*n
+    if (p_plus*a_ij > 0.0_dp) then
+      stats%lower = min(stats%lower, -sign(extreme, model%carrier_charge))
+      stats%upper = max(stats%upper, -sign(extreme, model%carrier_charge))
+    end if
+    if (p_minus*a_ji > 0.0_dp) then
+      stats%lower = min(stats%lower, sign(extreme, model%carrier_charge))
+      stats%upper = max(stats%upper, sign(extreme, model%carrier_charge))
+    end if
+  end function
+
+  ! Exact draw of dq_i for one contact of fresh surfaces with round(A/l^2)
+  ! patch pairs. uniforms: mosaic_uniform_count values in [0,1).
+  pure subroutine mosaic_exchange(model, i, j, area, field, dq, uniforms)
+    type(mosaic_model), intent(in) :: model
+    type(mosaic_surface), intent(in) :: i, j
+    real(dp), intent(in) :: area, field, uniforms(mosaic_uniform_count)
+    real(dp), intent(out) :: dq
+    type(da_transfer) :: transfer
+    real(dp) :: n, a_ij, a_ji, p_plus, p_minus, patches
+    dq = 0.0_dp
+    if (area <= 0.0_dp) return
+    call mosaic_setup(model, i, j, field, n, a_ij, a_ji, p_plus, p_minus)
+    patches = anint(area/mosaic_patch_side(model)**2)
+    transfer = patch_draw(patches, n, p_plus, p_minus, a_ij, a_ji, uniforms)
+    dq = -model%carrier_charge*(transfer%n_ij-transfer%n_ji)
+  end subroutine
+
+  ! Mean |dq| of a normal distribution of charge (folded normal, Eq. 6).
+  pure function mosaic_mean_magnitude(stats) result(m)
+    type(charge_statistics), intent(in) :: stats
+    real(dp) :: m
+    if (stats%sigma <= 0.0_dp) then
+      m = abs(stats%mean)
+      return
+    end if
+    m = stats%sigma*sqrt(2.0_dp/pi)*exp(-0.5_dp*(stats%mean/stats%sigma)**2) &
+      + stats%mean*erf(stats%mean/(sqrt(2.0_dp)*stats%sigma))
+  end function
+
+  ! A thin slider (one site wide along the motion) slides a distance over a
+  ! track that stays fresh (Section III): p <- p exp(-alpha_ij s_B d/l0),
+  ! s <- s exp(-alpha_ji p_B d/l0) (Eqs. 10-11). slider_area is the slider's
+  ! contact area; dq is the charge gained by the slider (the track gets -dq).
+  ! field = E.n at the contact, n from the track to the slider.
+  pure subroutine mosaic_slide(model, slider, track, slider_area, distance, field, dq)
+    type(mosaic_model), intent(in) :: model
+    type(mosaic_surface), intent(inout) :: slider
+    type(mosaic_surface), intent(in) :: track
+    real(dp), intent(in) :: slider_area, distance, field
+    real(dp), intent(out) :: dq
+    real(dp) :: a_ij, a_ji, x, donors, acceptors
+    call repelled_probabilities(model%transfer_probability, model%carrier_charge, field, &
+      model%repelling_field, a_ij, a_ji)
+    x = max(0.0_dp, distance)/model%site_length
+    donors = slider%donors*exp(-a_ij*track%acceptors*x)
+    acceptors = slider%acceptors*exp(-a_ji*track%donors*x)
+    dq = -model%carrier_charge*(slider_area/model%site_length**2) &
+      *((slider%donors-donors)-(slider%acceptors-acceptors))
+    slider%donors = donors
+    slider%acceptors = acceptors
+  end subroutine
+
+  ! Sliding distance at which the slider's donor and acceptor fractions become
+  ! equal and the mean charging direction reverses (Eq. 12, without a field):
+  ! d* = l0 ln(p/s)/(alpha (s_B - p_B)). Returns -1 if there is none.
+  pure function mosaic_reversal_distance(model, slider, track) result(d)
+    type(mosaic_model), intent(in) :: model
+    type(mosaic_surface), intent(in) :: slider, track
+    real(dp) :: d, rate
+    d = -1.0_dp
+    rate = model%transfer_probability*(track%acceptors-track%donors)
+    if (abs(rate) <= 0.0_dp .or. slider%donors <= 0.0_dp .or. slider%acceptors <= 0.0_dp) return
+    d = model%site_length*log(slider%donors/slider%acceptors)/rate
+    if (d <= 0.0_dp) d = -1.0_dp
+  end function
+
+  ! p_i - p_j of two-state surfaces (s = 1 - p) from a measured mean dq_i of
+  ! contacts of area A (Eq. 9): mean = -q_c alpha (A/l0^2) (p_i - p_j).
+  pure function mosaic_donor_difference(model, area, mean) result(delta)
+    type(mosaic_model), intent(in) :: model
+    real(dp), intent(in) :: area, mean
+    real(dp) :: delta
+    delta = -mean*model%site_length**2/(model%carrier_charge*model%transfer_probability*area)
+  end function
+
+  ! Patch length l that gives a measured standard deviation of dq_i for
+  ! contacts of area A between surfaces i and j (Eq. 8, inverted from the exact
+  ! variance, which is linear in l^2). Returns site_length if sigma needs no patches.
+  pure function mosaic_patch_length(model, area, sigma, i, j) result(l)
+    type(mosaic_model), intent(in) :: model
+    real(dp), intent(in) :: area, sigma
+    type(mosaic_surface), intent(in) :: i, j
+    real(dp) :: l, alpha, p_plus, p_minus, sites, site_term, patch_term
+    alpha = model%transfer_probability
+    p_plus = i%donors*j%acceptors
+    p_minus = j%donors*i%acceptors
+    sites = area/model%site_length**2
+    site_term = sites*alpha*(1.0_dp-alpha)*(p_plus+p_minus)
+    patch_term = sites*alpha**2*(p_plus+p_minus-(p_plus-p_minus)**2)/model%site_length**2
+    l = model%site_length
+    if (patch_term <= 0.0_dp) return
+    l = max(l, sqrt(max(0.0_dp, ((sigma/model%carrier_charge)**2-site_term)/patch_term)))
+  end function
+
+  ! ---------------------------------------------------------------------------
+  ! Stochastic scaling model (Grosshans et al. 2026, PRX 16, 011023; equations
+  ! of arXiv:2505.23775v3). See docs/models/ssm.md. Per contact, the wall gives
+  ! the particle the deterministic Q_w and each insulating particle gives away
+  ! the random Q_i, drawn from a skew normal truncated to [0, Q_i,max]. Moments
+  ! scale with N_i/N_0 = (A/A0)(alpha_i/alpha0)(c/c0) (Eqs. 11, 14).
+  ! ---------------------------------------------------------------------------
+
+  ! alpha_w/alpha0 (Eq. 25a). field = E.n with n the wall normal into the
+  ! particle (E.n_ij with j the wall).
+  pure function ssm_wall_activity(model, field) result(ratio)
+    type(ssm_model), intent(in) :: model
+    real(dp), intent(in) :: field
+    real(dp) :: ratio
+    ratio = 1.0_dp
+    if (model%saturation_field <= 0.0_dp) return
+    ratio = 1.0_dp+sign(1.0_dp, model%reference%impact_min)*field/model%saturation_field
+    ratio = min(1.0_dp, max(0.0_dp, ratio))
+  end function
+
+  ! alpha_i/alpha0 of a particle (Eq. 25b). field = E.n with n from the partner
+  ! into this particle.
+  pure function ssm_particle_activity(model, field) result(ratio)
+    type(ssm_model), intent(in) :: model
+    real(dp), intent(in) :: field
+    real(dp) :: ratio
+    ratio = 1.0_dp
+    if (model%saturation_field <= 0.0_dp) return
+    ratio = 1.0_dp-sign(1.0_dp, model%reference%impact_min-model%reference%impact_mean) &
+      *field/model%saturation_field
+    ratio = min(1.0_dp, max(0.0_dp, ratio))
+  end function
+
+  ! Largest outgoing charge, all active sites transferring (Eq. 13 / A5). It has
+  ! the sign of the mean; +-huge(1.0_dp) if the moments imply no finite bound.
+  pure function ssm_upper_limit(moments) result(q_max)
+    type(transfer_moments), intent(in) :: moments
+    real(dp) :: q_max, s, r
+    q_max = moments%mean
+    if (abs(moments%mean) <= 0.0_dp .or. moments%sigma <= 0.0_dp) return
+    s = sign(1.0_dp, moments%mean)
+    r = s*moments%skewness*abs(moments%mean)/moments%sigma
+    if (r >= 1.0_dp) then
+      q_max = s*huge(1.0_dp)
+    else
+      q_max = moments%mean*(2.0_dp-r)/(1.0_dp-r)
+    end if
+  end function
+
+  ! Outgoing charge Q_i drawn by inversion from the skew normal with the given
+  ! mean, standard deviation and skewness (Eq. 12), truncated to the interval
+  ! between 0 and ssm_upper_limit and renormalized. |skewness| is limited to
+  ! 0.99 (the skew normal reaches at most 0.9953).
+  pure function ssm_sample(moments, uniform) result(q)
+    type(transfer_moments), intent(in) :: moments
+    real(dp), intent(in) :: uniform
+    real(dp) :: q, s, m, gamma, t, mt, delta, shape, omega, xi, upper
+    real(dp) :: lo, hi, f_lo, f_hi, target, z, z_new, f, d, a, b, u
+    integer :: k
+    q = moments%mean
+    if (abs(moments%mean) <= 0.0_dp .or. moments%sigma <= 0.0_dp) return
+    s = sign(1.0_dp, moments%mean)
+    m = abs(moments%mean)
+    upper = min(abs(ssm_upper_limit(moments)), m+40.0_dp*moments%sigma)
+    gamma = min(0.99_dp, max(-0.99_dp, s*moments%skewness))
+    t = sign((2.0_dp*abs(gamma)/(4.0_dp-pi))**(1.0_dp/3.0_dp), gamma)
+    mt = t/sqrt(1.0_dp+t**2)
+    delta = mt/sqrt(2.0_dp/pi)
+    shape = delta/sqrt(1.0_dp-delta**2)
+    omega = moments%sigma/sqrt(1.0_dp-mt**2)
+    xi = m-omega*mt
+    lo = -xi/omega
+    hi = (upper-xi)/omega
+    f_lo = skew_normal_cdf(lo, shape)
+    f_hi = skew_normal_cdf(hi, shape)
+    z = min(hi, max(lo, (m-xi)/omega))
+    if (f_hi-f_lo > 1.0e-300_dp) then
+      u = min(max(uniform, 0.0_dp), 1.0_dp)
+      target = f_lo+u*(f_hi-f_lo)
+      a = lo
+      b = hi
+      ! Newton iteration kept inside a shrinking bracket.
+      do k = 1, 100
+        f = skew_normal_cdf(z, shape)-target
+        if (f > 0.0_dp) then
+          b = z
+        else
+          a = z
+        end if
+        d = 2.0_dp*exp(-0.5_dp*z**2)/sqrt(2.0_dp*pi)*0.5_dp*erfc(-shape*z/sqrt(2.0_dp))
+        z_new = 0.5_dp*(a+b)
+        if (d > 0.0_dp) then
+          if (z-f/d > a .and. z-f/d < b) z_new = z-f/d
+        end if
+        if (abs(z_new-z) <= 1.0e-12_dp*(1.0_dp+abs(z)) .or. b-a <= 1.0e-14_dp*(1.0_dp+abs(z))) then
+          z = z_new
+          exit
+        end if
+        z = z_new
+      end do
+    end if
+    q = s*min(upper, max(0.0_dp, xi+omega*z))
+  end function
+
+  ! Draw Q_i of one particle and deplete its sites (Eqs. 11b-d, 14, 26).
+  pure subroutine ssm_particle_draw(model, surface, area_ratio, area_fraction, activity, uniform, q)
+    type(ssm_model), intent(in) :: model
+    type(ssm_surface), intent(inout) :: surface
+    real(dp), intent(in) :: area_ratio, area_fraction, activity, uniform
+    real(dp), intent(out) :: q
+    type(transfer_moments) :: moments
+    real(dp) :: q_max, used
+    moments = ssm_particle_moments(model%reference, max(0.0_dp, area_ratio)*activity*surface%density_ratio)
+    q = ssm_sample(moments, uniform)
+    q_max = ssm_upper_limit(moments)
+    used = 0.0_dp
+    if (abs(q_max) > 0.0_dp .and. abs(q_max) < huge(1.0_dp)) used = min(1.0_dp, max(0.0_dp, q/q_max))
+    surface%density_ratio = min(1.0_dp, max(0.0_dp, &
+      surface%density_ratio*(1.0_dp-max(0.0_dp, area_fraction)*activity*used)))
+  end subroutine
+
+  ! Particle-wall contact (Eq. 3a): dq = Q_w - Q_i on the particle; a grounded
+  ! wall does not deplete. area_ratio = A/A0 (e.g. ssm_wall_area_ratio),
+  ! area_fraction = A/(4 pi r^2) for the depletion, field = E.n from the wall
+  ! into the particle (e.g. grounded_wall_field).
+  pure subroutine ssm_wall_exchange(model, particle, area_ratio, area_fraction, field, uniform, dq)
+    type(ssm_model), intent(in) :: model
+    type(ssm_surface), intent(inout) :: particle
+    real(dp), intent(in) :: area_ratio, area_fraction, field, uniform
+    real(dp), intent(out) :: dq
+    real(dp) :: q_i
+    call ssm_particle_draw(model, particle, area_ratio, area_fraction, ssm_particle_activity(model, field), &
+      uniform, q_i)
+    dq = ssm_wall_transfer(model%reference, max(0.0_dp, area_ratio)*ssm_wall_activity(model, field))-q_i
+  end subroutine
+
+  ! Particle-particle contact (Eq. 3b): dq_i = Q_j - Q_i, j receives -dq.
+  ! area_fraction_i = A/(4 pi r_i^2). field = E.n_ij (j -> i).
+  pure subroutine ssm_pair_exchange(model, i, j, area_ratio, area_fraction_i, area_fraction_j, field, uniforms, dq)
+    type(ssm_model), intent(in) :: model
+    type(ssm_surface), intent(inout) :: i, j
+    real(dp), intent(in) :: area_ratio, area_fraction_i, area_fraction_j, field
+    real(dp), intent(in) :: uniforms(ssm_pair_uniform_count)
+    real(dp), intent(out) :: dq
+    real(dp) :: q_i, q_j
+    call ssm_particle_draw(model, i, area_ratio, area_fraction_i, ssm_particle_activity(model, field), &
+      uniforms(1), q_i)
+    call ssm_particle_draw(model, j, area_ratio, area_fraction_j, ssm_particle_activity(model, -field), &
+      uniforms(2), q_j)
+    dq = q_j-q_i
+  end subroutine
+
+  ! Regeneration of charging sites over a time interval: the continuous form
+  ! d(c/c0)/dt = (1 - c/c0)/tau_r of the second sum of Eq. 27.
+  pure subroutine ssm_regenerate(model, surface, elapsed)
+    type(ssm_model), intent(in) :: model
+    type(ssm_surface), intent(inout) :: surface
+    real(dp), intent(in) :: elapsed
+    if (model%regeneration_time <= 0.0_dp .or. elapsed <= 0.0_dp) return
+    surface%density_ratio = 1.0_dp-(1.0_dp-surface%density_ratio)*exp(-elapsed/model%regeneration_time)
+  end subroutine
+
+  ! A/A0 of a particle-wall contact (Eq. 16): beta_c (r/r0)^(2 beta_r) (v/v0)^(4/5).
+  ! contact_factor = beta_c (1 for a normal impact), roughness = beta_r.
+  pure function ssm_wall_area_ratio(radius, speed, reference_radius, reference_speed, roughness, contact_factor) &
+      result(ratio)
+    real(dp), intent(in) :: radius, speed, reference_radius, reference_speed, roughness, contact_factor
+    real(dp) :: ratio
+    ratio = contact_factor*(radius/reference_radius)**(2.0_dp*roughness) &
+      *(abs(speed)/reference_speed)**0.8_dp
+  end function
+
+  ! A/A0 of a particle-particle contact against a particle-wall reference
+  ! (Eq. 19, chi_p >> chi_w).
+  pure function ssm_pair_area_ratio(radius_i, radius_j, speed, reference_radius, reference_speed, roughness) &
+      result(ratio)
+    real(dp), intent(in) :: radius_i, radius_j, speed, reference_radius, reference_speed, roughness
+    real(dp) :: ratio, x
+    x = (radius_i/reference_radius)**5*radius_j**5/((radius_i+radius_j)**2*(radius_i**3+radius_j**3)) &
+      *(speed/reference_speed)**2
+    ratio = x**(0.4_dp*roughness)
+  end function
+
+  ! Reference skewness gamma_0 from the mean, standard deviation, minimum and
+  ! maximum impact charge (Eq. A4 with p = (mu0 - min)/(max - min), Section III A).
+  pure function ssm_reference_skewness(mean, sigma, minimum, maximum) result(gamma)
+    real(dp), intent(in) :: mean, sigma, minimum, maximum
+    real(dp) :: gamma, p
+    gamma = 0.0_dp
+    if (maximum <= minimum .or. mean <= minimum) return
+    p = (mean-minimum)/(maximum-minimum)
+    if (p >= 1.0_dp) return
+    gamma = sigma*(1.0_dp-2.0_dp*p)/((mean-minimum)*(1.0_dp-p))
+  end function
+
+  ! CDF of the standard skew normal with shape a: Phi(z) - 2 T(z, a).
+  pure function skew_normal_cdf(z, a) result(f)
+    real(dp), intent(in) :: z, a
+    real(dp) :: f
+    f = 0.5_dp*erfc(-z/sqrt(2.0_dp))-2.0_dp*owen_t(z, a)
+    f = min(1.0_dp, max(0.0_dp, f))
+  end function
+
+  ! Owen's T function T(h, a) = (1/2pi) int_0^a exp(-h^2 (1+x^2)/2)/(1+x^2) dx.
+  ! Gauss-Legendre quadrature for |a| <= 1 and the reflection
+  ! T(h,a) = Q(h)/2 + Q(ah)/2 - Q(h) Q(ah) - T(ah, 1/a), Q = 1 - Phi, otherwise.
+  pure function owen_t(h, a) result(t)
+    real(dp), intent(in) :: h, a
+    real(dp) :: t, x, y, qx, qy
+    x = abs(h)
+    y = abs(a)
+    if (y <= 1.0_dp) then
+      t = owen_t_quadrature(x, y)
+    else
+      qx = 0.5_dp*erfc(x/sqrt(2.0_dp))
+      qy = 0.5_dp*erfc(x*y/sqrt(2.0_dp))
+      t = 0.5_dp*qx+0.5_dp*qy-qx*qy-owen_t_quadrature(x*y, 1.0_dp/y)
+    end if
+    if (a < 0.0_dp) t = -t
+  end function
+
+  pure function owen_t_quadrature(h, a) result(t)
+    real(dp), intent(in) :: h, a
+    real(dp) :: t, c, w, x
+    integer :: panel, k
+    integer, parameter :: panels = 4
+    real(dp), parameter :: node(5) = [0.1488743389816312_dp, 0.4333953941292472_dp, &
+      0.6794095682990244_dp, 0.8650633666889845_dp, 0.9739065285171717_dp]
+    real(dp), parameter :: weight(5) = [0.2955242247147529_dp, 0.2692667193099963_dp, &
+      0.2190863625159820_dp, 0.1494513491505806_dp, 0.0666713443086881_dp]
+    t = 0.0_dp
+    if (a <= 0.0_dp) return
+    w = 0.5_dp*a/panels
+    do panel = 1, panels
+      c = (real(panel, dp)-0.5_dp)*a/panels
+      do k = 1, 5
+        x = c-w*node(k)
+        t = t+weight(k)*exp(-0.5_dp*h**2*(1.0_dp+x**2))/(1.0_dp+x**2)
+        x = c+w*node(k)
+        t = t+weight(k)*exp(-0.5_dp*h**2*(1.0_dp+x**2))/(1.0_dp+x**2)
+      end do
+    end do
+    t = t*w/(2.0_dp*pi)
+  end function
 
   ! Binomial(trials, p) variate from one uniform. trials holds an integer value.
   ! Exact CDF inversion while the smaller-tail mean is below 30, otherwise a
