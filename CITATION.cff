@@ -1,0 +1,14 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below, and state the version you used."
+type: software
+title: "tribocharging-fortran"
+abstract: >-
+  A Fortran 2008 library of published triboelectric (contact) charging models
+  for insulating grains such as lunar regolith.
+authors:
+  - family-names: "Nakazono"
+    given-names: "Jin"
+    affiliation: "Graduate School of Law, Kobe University"
+    orcid: "https://orcid.org/0000-0003-3995-1682"
+license: MPL-2.0
+repository-code: "https://github.com/Nkzono99/tribocharging-fortran"
